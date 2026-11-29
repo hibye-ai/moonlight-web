@@ -158,6 +158,7 @@ globalThis.document = new FakeDocument()
 globalThis.window = Object.assign(new EventTarget(), {
     location: { origin: "http://localhost:8080", reload() {} },
     matchMedia: () => ({ matches: false, addEventListener() {} }),
+    requestAnimationFrame: callback => setImmediate(callback),
 })
 globalThis.localStorage = createLocalStorage()
 
@@ -226,7 +227,9 @@ test("fresh install shows Korean first-admin modal, validates password confirm, 
     assert.equal(passInput.autocomplete, "new-password")
     assert.equal(confirmInput.autocomplete, "new-password")
     assert.equal(fileInput, null, "password file input should not appear in first-admin setup")
-    assert.equal(document.activeElement, nameInput, "username input should receive focus on mount")
+    await tick()
+    await tick()
+    assert.equal(document.activeElement, nameInput, "username input should receive focus after the modal opens")
 
     // Mismatched passwords stay in modal and do not call /login
     nameInput.value = "admin"

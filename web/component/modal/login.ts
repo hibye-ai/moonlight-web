@@ -172,6 +172,12 @@ export class ApiUserPasswordPrompt extends FormModal<UserAuth> {
     }
 
     onFinish(abort: AbortSignal): Promise<UserAuth | null> {
+        // Wait for the modal's visibility transition to start before focusing.
+        window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+            if (!abort.aborted && document.activeElement === document.body) {
+                this.name.focus()
+            }
+        }))
         const abortController = new AbortController()
         abort.addEventListener("abort", abortController.abort.bind(abortController))
 
@@ -189,7 +195,6 @@ export class ApiUserPasswordPrompt extends FormModal<UserAuth> {
     mount(parent: Element): void {
         super.mount(parent)
         document.getElementById("modal-overlay")?.classList.add("modal-login")
-        this.name.focus()
     }
     unmount(parent: Element): void {
         super.unmount(parent)
