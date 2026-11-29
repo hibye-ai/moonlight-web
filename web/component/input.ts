@@ -222,6 +222,22 @@ export class InputComponent extends ElementWithLabel {
         this.input.placeholder = newPlaceholder
     }
 
+    focus() {
+        this.input.focus()
+    }
+
+    addInputListener(listener: EventListener, options?: AddEventListenerOptions) {
+        this.input.addEventListener("input", listener, options)
+    }
+
+    setCustomValidity(message: string) {
+        this.input.setCustomValidity(message)
+    }
+
+    reportValidity(): boolean {
+        return this.input.reportValidity()
+    }
+
     mount(parent: HTMLElement): void {
         super.mount(parent)
 

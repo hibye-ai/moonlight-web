@@ -75,7 +75,7 @@ For access from other devices, see [Setup](#setup) and [Configuring HTTPS](#conf
 
 ## Setup
 
-1. Choose a username and password. With the default configuration, the first login creates the administrator account.
+1. On first access, use the **Create Administrator Account** popup to choose a username and password for the first administrator account (shown only when no users exist under the default configuration).
 2. In **Library**, select **Add PC** and enter the Sunshine host's address. Use an address reachable from the Moonlight Web server, and leave the port blank when using Sunshine's default port.
 3. Select the new PC and enter the pairing PIN in Sunshine.
 4. Open the paired PC and select an app. Use **Settings** to adjust video, audio, and input before starting a stream.

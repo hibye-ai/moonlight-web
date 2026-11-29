@@ -8,7 +8,7 @@ use actix_web::{
     post,
     web::{Data, Json},
 };
-use common::api_bindings::PostLoginRequest;
+use common::api_bindings::{AuthenticateUnauthenticatedResponse, PostLoginRequest};
 use futures::future::{Ready, ready};
 use log::warn;
 use std::{net::IpAddr, pin::Pin, time::Duration};
@@ -196,7 +196,10 @@ async fn login(
         }
     };
 
-    let user_result = if app.config().web_server.first_login_create_admin {
+    let first_admin_setup = request.first_admin_setup == Some(true);
+    let user_result = if first_admin_setup {
+        app.try_add_first_login(username, password).await
+    } else if app.config().web_server.first_login_create_admin {
         match app
             .try_add_first_login(username.clone(), password.clone())
             .await
@@ -223,6 +226,12 @@ async fn login(
         Err(AppError::CredentialsWrong | AppError::UserNotFound) => {
             admission.record_failure();
             return Err(AppError::CredentialsWrong.into());
+        }
+        Err(AppError::FirstUserAlreadyExists | AppError::FirstLoginCreateAdminNotSet)
+            if first_admin_setup =>
+        {
+            admission.record_failure();
+            return Ok(HttpResponse::Conflict().finish());
         }
         Err(err) => return Err(err.into()),
     };
@@ -308,11 +317,46 @@ pub fn build_cookie<'a>(
 #[cfg(test)]
 mod auth_tests;
 #[cfg(test)]
+mod first_admin_setup_tests;
+#[cfg(test)]
 mod mw23_tests;
 
+async fn can_bootstrap_first_admin(app: &App, req: &HttpRequest) -> bool {
+    if !app.config().web_server.first_login_create_admin {
+        return false;
+    }
+
+    if transport::session_cookie_policy(req, &app.config().web_server).is_none() {
+        return false;
+    }
+
+    matches!(app.has_users().await, Ok(false))
+}
+
 #[get("/authenticate")]
-async fn authenticate(_user: AuthenticatedUser) -> HttpResponse {
-    HttpResponse::Ok().finish()
+async fn authenticate(app: Data<App>, req: HttpRequest) -> Result<HttpResponse, Error> {
+    let auth = extract_user_auth(&req)?;
+
+    match app.user_by_auth(auth).await {
+        Ok(_user) => Ok(HttpResponse::Ok().finish()),
+        Err(err @ (AppError::Unauthorized | AppError::SessionTokenNotFound)) => {
+            if can_bootstrap_first_admin(&app, &req).await {
+                let mut response =
+                    HttpResponse::Unauthorized().json(AuthenticateUnauthenticatedResponse {
+                        first_admin_setup: true,
+                    });
+                if matches!(err, AppError::SessionTokenNotFound) {
+                    let secure = transport::session_cookie_policy(&req, &app.config().web_server)
+                        .unwrap_or(true);
+                    response.add_removal_cookie(&build_cookie(&app, Duration::ZERO, "", secure))?;
+                }
+                Ok(response)
+            } else {
+                Err(err.into())
+            }
+        }
+        Err(err) => Err(err.into()),
+    }
 }
 
 #[cfg(test)]

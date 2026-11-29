@@ -275,6 +275,13 @@ pub trait Storage {
     async fn remove_user(&self, user_id: UserId) -> Result<(), AppError>;
     /// The returned tuple can contain a Vec<UserId> or Vec<StorageUser> if the Storage thinks it's more efficient to query all data directly
     async fn list_users(&self) -> Result<Either<Vec<UserId>, Vec<StorageUser>>, AppError>;
+    /// Returns whether at least one user currently exists in storage.
+    async fn has_users(&self) -> Result<bool, AppError> {
+        Ok(match self.list_users().await? {
+            Either::Left(ids) => !ids.is_empty(),
+            Either::Right(users) => !users.is_empty(),
+        })
+    }
     /// Atomically provisions the first user.
     ///
     /// Returns [`AppError::FirstUserAlreadyExists`] when any user already exists,

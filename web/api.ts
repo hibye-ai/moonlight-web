@@ -1,4 +1,4 @@
-import { App, DeleteHostQuery, DeleteUserRequest, DetailedHost, DetailedUser, GetAppImageQuery, GetAppsQuery, GetAppsResponse, GetHostQuery, GetHostResponse, GetHostsResponse, GetUserQuery, GetUsersResponse, PatchUserRequest, PostCancelRequest, PostCancelResponse, PostLoginRequest, PostPairRequest, PostPairResponse1, PostPairResponse2, PostUserRequest, PostWakeUpRequest, PostHostRequest, PostHostResponse, UndetailedHost, PatchHostRequest, GetRolesResponse, UndetailedRole, GetRoleResponse, GetRoleQuery, DeleteRoleQuery, PatchRoleRequest, PostRoleResponse, PostRoleRequest, DetailedRole, GetSessionsResponse, DeleteSessionRequest } from "./api_bindings.js";
+import { App, AuthenticateUnauthenticatedResponse, DeleteHostQuery, DeleteUserRequest, DetailedHost, DetailedUser, GetAppImageQuery, GetAppsQuery, GetAppsResponse, GetHostQuery, GetHostResponse, GetHostsResponse, GetUserQuery, GetUsersResponse, PatchUserRequest, PostCancelRequest, PostCancelResponse, PostLoginRequest, PostPairRequest, PostPairResponse1, PostPairResponse2, PostUserRequest, PostWakeUpRequest, PostHostRequest, PostHostResponse, UndetailedHost, PatchHostRequest, GetRolesResponse, UndetailedRole, GetRoleResponse, GetRoleQuery, DeleteRoleQuery, PatchRoleRequest, PostRoleResponse, PostRoleRequest, DetailedRole, GetSessionsResponse, DeleteSessionRequest } from "./api_bindings.js";
 import { showNotification } from "./component/notification.js";
 import { showMessage, showModal } from "./component/modal/index.js";
 import { ApiUserPasswordPrompt } from "./component/modal/login.js";
@@ -28,47 +28,99 @@ function onError(error: any) {
 window.addEventListener("error", handleError)
 window.addEventListener("unhandledrejection", handleRejection)
 
+export type AuthenticateState = {
+    authenticated: boolean
+    firstAdminSetup: boolean
+}
+
+export type LoginPromptOptions = {
+    firstAdminSetup?: boolean
+    allowCancel?: boolean
+}
+
+type LoginAttemptResult =
+    | { status: "ok" }
+    | { status: "invalid_credentials" }
+    | { status: "setup_already_completed" }
+    | { status: "error", message: string }
+
+type TryLoginOutcome =
+    | { status: "authenticated", api: Api }
+    | { status: "cancelled" }
+    | { status: "retry", firstAdminSetup: boolean }
+
 export async function getApi(): Promise<Api> {
     const host_url = buildUrl("/api")
 
-    let api = { host_url, bearer: null, user: null, role: null }
+    let api: Api = { host_url, bearer: null, user: null, role: null }
 
-    if (await apiAuthenticate(api)) {
+    const authState = await apiAuthenticateState(api)
+    if (authState.authenticated) {
         return api
     }
 
-    let newApi: Api
+    let firstAdminSetup = authState.firstAdminSetup
     while (true) {
-        const api = await tryLogin()
-        if (api) {
-            newApi = api
-            break
+        const outcome = await tryLoginStep({
+            firstAdminSetup,
+            allowCancel: false,
+        })
+        if (outcome.status == "authenticated") {
+            return outcome.api
         }
+        if (outcome.status == "cancelled") {
+            throw new Error("Authentication modal closed before login completed")
+        }
+        firstAdminSetup = outcome.firstAdminSetup
     }
-
-    return newApi
 }
-export async function tryLogin(): Promise<Api | null> {
+
+async function tryLoginStep(options?: LoginPromptOptions): Promise<TryLoginOutcome> {
     const host_url = buildUrl("/api")
 
-    let api = { host_url, bearer: null, user: null, role: null }
+    let api: Api = { host_url, bearer: null, user: null, role: null }
+    const firstAdminSetup = options?.firstAdminSetup === true
+    const allowCancel = options?.allowCancel ?? true
 
-    const prompt = new ApiUserPasswordPrompt()
+    const prompt = new ApiUserPasswordPrompt({
+        mode: firstAdminSetup ? "first-admin-setup" : "login",
+        allowCancel,
+    })
     const userAuth = await showModal(prompt)
 
     if (userAuth == null) {
-        return null
+        return { status: "cancelled" }
     }
 
-    if (await apiLogin(api, userAuth)) {
+    const request: PostLoginRequest = firstAdminSetup
+        ? { name: userAuth.name, password: userAuth.password, first_admin_setup: true }
+        : { name: userAuth.name, password: userAuth.password }
+
+    const loginResult = await apiLoginDetailed(api, request)
+    if (loginResult.status == "ok") {
         if (!await apiAuthenticate(api)) {
             showNotification("Login was successful but authentication doesn't work!")
         }
-        return api
-    } else {
-        await showMessage(getTranslations(getCurrentLanguage()).modal.invalidCredentials)
-        return null
+        return { status: "authenticated", api }
     }
+
+    const modalTranslations = getTranslations(getCurrentLanguage()).modal
+    if (loginResult.status == "setup_already_completed") {
+        await showMessage(modalTranslations.firstAdminAlreadyExists)
+        return { status: "retry", firstAdminSetup: false }
+    }
+
+    if (loginResult.status == "invalid_credentials") {
+        await showMessage(modalTranslations.invalidCredentials)
+        return { status: "retry", firstAdminSetup: false }
+    }
+
+    return { status: "retry", firstAdminSetup }
+}
+
+export async function tryLogin(options?: LoginPromptOptions): Promise<Api | null> {
+    const outcome = await tryLoginStep(options)
+    return outcome.status == "authenticated" ? outcome.api : null
 }
 
 const GET = "GET"
@@ -295,28 +347,33 @@ export async function fetchApi(api: Api, endpoint: string, method: string = GET,
     }
 }
 
-export async function apiLogin(api: Api, request: PostLoginRequest): Promise<boolean> {
-    let response
-
+async function apiLoginDetailed(api: Api, request: PostLoginRequest): Promise<LoginAttemptResult> {
     try {
-        response = await fetchApi(api, "/login", "post", {
+        await fetchApi(api, "/login", "post", {
             json: request,
             response: "ignore"
         })
+        return { status: "ok" }
     } catch (e) {
         if (e instanceof FetchError) {
             const response = e.getResponse()
 
-            if (response && (response.status == 401 || response.status == 404)) {
-                return false
-            } else {
-                showNotification(e.message)
-                return false
+            if (response?.status == 409 && request.first_admin_setup === true) {
+                return { status: "setup_already_completed" }
             }
+            if (response && (response.status == 401 || response.status == 404)) {
+                return { status: "invalid_credentials" }
+            }
+            showNotification(e.message)
+            return { status: "error", message: e.message }
         }
+        throw e
     }
+}
 
-    return true
+export async function apiLogin(api: Api, request: PostLoginRequest): Promise<boolean> {
+    const result = await apiLoginDetailed(api, request)
+    return result.status == "ok"
 }
 
 export async function apiLogout(api: Api): Promise<boolean> {
@@ -330,7 +387,23 @@ export async function apiLogout(api: Api): Promise<boolean> {
     return true
 }
 
-export async function apiAuthenticate(api: Api, retryOnFail?: boolean): Promise<boolean> {
+async function parseFirstAdminSetup(response: Response | null): Promise<boolean> {
+    if (!response) {
+        return false
+    }
+    const contentType = response.headers?.get?.("content-type") ?? ""
+    if (!contentType.toLowerCase().includes("application/json")) {
+        return false
+    }
+    try {
+        const body = await response.json() as Partial<AuthenticateUnauthenticatedResponse> | null
+        return body?.first_admin_setup === true
+    } catch {
+        return false
+    }
+}
+
+export async function apiAuthenticateState(api: Api, retryOnFail?: boolean): Promise<AuthenticateState> {
     const retryOnFail_ = retryOnFail === undefined ? true : retryOnFail
 
     let response
@@ -340,10 +413,13 @@ export async function apiAuthenticate(api: Api, retryOnFail?: boolean): Promise<
         if (e instanceof FetchError) {
             const response = e.getResponse()
             if (response?.status == 401) {
-                return false
+                return {
+                    authenticated: false,
+                    firstAdminSetup: await parseFirstAdminSetup(response),
+                }
             } else if (response?.status == 409 && retryOnFail_) {
                 // 409 = Conflict, SessionTokenNotFound -> requires a new request
-                return await apiAuthenticate(api, false)
+                return await apiAuthenticateState(api, false)
             } else {
                 throw e
             }
@@ -351,7 +427,14 @@ export async function apiAuthenticate(api: Api, retryOnFail?: boolean): Promise<
         throw e
     }
 
-    return response != null
+    return {
+        authenticated: response != null,
+        firstAdminSetup: false,
+    }
+}
+
+export async function apiAuthenticate(api: Api, retryOnFail?: boolean): Promise<boolean> {
+    return (await apiAuthenticateState(api, retryOnFail)).authenticated
 }
 
 export async function apiGetUser(api: Api, query?: GetUserQuery): Promise<DetailedUser> {

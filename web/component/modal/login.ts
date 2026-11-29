@@ -10,23 +10,39 @@ export type UserAuth = {
     password: string
 }
 
+export type LoginModalMode = "login" | "first-admin-setup"
+
+export type LoginModalOptions = {
+    mode?: LoginModalMode,
+    allowCancel?: boolean,
+}
+
 export class ApiUserPasswordPrompt extends FormModal<UserAuth> {
 
+    private mode: LoginModalMode
+    private allowCancel: boolean
     private brand: HTMLDivElement = document.createElement("div")
     private text: HTMLElement = document.createElement("h2")
     private subtitle: HTMLElement = document.createElement("p")
+    private errorText: HTMLParagraphElement = document.createElement("p")
     private themeButton: HTMLButtonElement = document.createElement("button")
 
     private name: InputComponent
     private password: InputComponent
-    private passwordFile: InputComponent
+    private passwordConfirm: InputComponent | null = null
+    private passwordFile: InputComponent | null = null
 
-    constructor() {
+    constructor(options?: LoginModalOptions) {
         super()
+        this.mode = options?.mode ?? "login"
+        this.allowCancel = options?.allowCancel ?? true
+        this.setCancelVisible(this.allowCancel)
+
         const i = getTranslations(getCurrentLanguage()).modal
         const ui = getTranslations(getCurrentLanguage()).ui
+        const isFirstAdminSetup = this.mode === "first-admin-setup"
 
-        this.setSubmitLabel(i.login)
+        this.setSubmitLabel(isFirstAdminSetup ? i.createAdminSubmit : i.login)
         this.brand.classList.add("login-brand")
         this.brand.innerHTML = '<span class="brand-glyph" aria-hidden="true"></span><span class="brand-text"><strong>Moonlight</strong><small>Web Console</small></span>'
         this.themeButton.type = "button"
@@ -40,10 +56,15 @@ export class ApiUserPasswordPrompt extends FormModal<UserAuth> {
         syncThemeIcon()
         this.themeButton.addEventListener("click", () => { toggleStoredTheme(); syncThemeIcon() })
         this.brand.appendChild(this.themeButton)
-        this.text.innerText = i.login
+        this.text.innerText = isFirstAdminSetup ? i.createAdminTitle : i.login
         this.text.classList.add("login-title")
-        this.subtitle.innerText = i.loginSubtitle
+        this.subtitle.innerText = isFirstAdminSetup ? i.createAdminSubtitle : i.loginSubtitle
         this.subtitle.classList.add("login-subtitle")
+
+        this.errorText.classList.add("login-error")
+        this.errorText.setAttribute("role", "alert")
+        this.errorText.setAttribute("aria-live", "polite")
+        this.errorText.hidden = true
 
         this.name = new InputComponent("ml-api-name", "text", i.username, {
             formRequired: true,
@@ -52,11 +73,37 @@ export class ApiUserPasswordPrompt extends FormModal<UserAuth> {
 
         this.password = new InputComponent("ml-api-password", "password", i.password, {
             formRequired: true,
-            autocomplete: "current-password"
+            autocomplete: isFirstAdminSetup ? "new-password" : "current-password"
         })
 
-        this.passwordFile = new InputComponent("ml-api-password-file", "file", i.passwordAsFile, { accept: ".txt" })
-        this.passwordFile.addChangeListener(this.setFilePassword.bind(this))
+        if (isFirstAdminSetup) {
+            this.passwordConfirm = new InputComponent("ml-api-password-confirm", "password", i.confirmPassword, {
+                formRequired: true,
+                autocomplete: "new-password"
+            })
+            const clearError = () => this.clearError()
+            this.name.addInputListener(clearError)
+            this.password.addInputListener(clearError)
+            this.passwordConfirm.addInputListener(clearError)
+        } else {
+            this.passwordFile = new InputComponent("ml-api-password-file", "file", i.passwordAsFile, { accept: ".txt" })
+            this.passwordFile.addChangeListener(this.setFilePassword.bind(this))
+        }
+    }
+
+    protected override allowEscapeCancel(): boolean {
+        return this.allowCancel
+    }
+
+    private showError(message: string) {
+        this.errorText.innerText = message
+        this.errorText.hidden = false
+    }
+
+    private clearError() {
+        this.errorText.innerText = ""
+        this.errorText.hidden = true
+        this.passwordConfirm?.setCustomValidity("")
     }
 
     private async setFilePassword(event: ComponentEvent<InputComponent>) {
@@ -82,9 +129,38 @@ export class ApiUserPasswordPrompt extends FormModal<UserAuth> {
     reset(): void {
         this.name.reset()
         this.password.reset()
-        this.passwordFile.reset()
+        this.passwordConfirm?.reset()
+        this.passwordFile?.reset()
+        this.clearError()
     }
     submit(): UserAuth | null {
+        if (this.mode === "first-admin-setup") {
+            const i = getTranslations(getCurrentLanguage()).modal
+            const name = this.name.getValue().trim()
+            const password = this.password.getValue()
+            const confirmPassword = this.passwordConfirm?.getValue() ?? ""
+
+            if (!name) {
+                this.showError(i.usernameRequired)
+                this.name.focus()
+                return null
+            }
+            if (!password) {
+                this.showError(i.passwordRequired)
+                this.password.focus()
+                return null
+            }
+            if (password !== confirmPassword) {
+                this.showError(i.passwordMismatch)
+                this.passwordConfirm?.setCustomValidity(i.passwordMismatch)
+                this.passwordConfirm?.focus()
+                return null
+            }
+
+            this.clearError()
+            return { name, password }
+        }
+
         const name = this.name.getValue()
         const password = this.password.getValue()
 
@@ -113,6 +189,7 @@ export class ApiUserPasswordPrompt extends FormModal<UserAuth> {
     mount(parent: Element): void {
         super.mount(parent)
         document.getElementById("modal-overlay")?.classList.add("modal-login")
+        this.name.focus()
     }
     unmount(parent: Element): void {
         super.unmount(parent)
@@ -121,12 +198,21 @@ export class ApiUserPasswordPrompt extends FormModal<UserAuth> {
 
     mountForm(form: HTMLFormElement): void {
         form.classList.add("login-form")
+        if (this.mode === "first-admin-setup") {
+            form.classList.add("login-form-first-admin")
+        }
         form.appendChild(this.brand)
         form.appendChild(this.text)
         form.appendChild(this.subtitle)
         this.name.mount(form)
 
         this.password.mount(form)
-        this.passwordFile.mount(form)
+        if (this.passwordConfirm) {
+            this.passwordConfirm.mount(form)
+        }
+        if (this.passwordFile) {
+            this.passwordFile.mount(form)
+        }
+        form.appendChild(this.errorText)
     }
 }

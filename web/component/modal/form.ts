@@ -34,6 +34,14 @@ export abstract class FormModal<Output> implements Component, Modal<Output | nul
         this.cancelButton.innerText = label
     }
 
+    protected setCancelVisible(visible: boolean) {
+        this.cancelButton.hidden = !visible
+    }
+
+    protected allowEscapeCancel(): boolean {
+        return true
+    }
+
     abstract reset(): void
     abstract submit(): Output | null
 
@@ -98,7 +106,7 @@ export abstract class FormModal<Output> implements Component, Modal<Output | nul
             }, { signal: abortController.signal })
 
             document.addEventListener("keydown", event => {
-                if (event.key == "Escape") {
+                if (event.key == "Escape" && this.allowEscapeCancel()) {
                     abortController.abort()
                     resolveOnce(null)
                 }

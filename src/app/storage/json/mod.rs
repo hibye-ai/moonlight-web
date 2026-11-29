@@ -1232,6 +1232,9 @@ impl Storage for JsonStorage {
         let out = join_all(futures).await;
         Ok(Either::Right(out))
     }
+    async fn has_users(&self) -> Result<bool, AppError> {
+        Ok(!self.users.read().await.is_empty())
+    }
     async fn add_first_user(&self, user: StorageUserAdd) -> Result<StorageUser, AppError> {
         // MW-16: the empty-store check and the insert share one critical section.
         // AR-05: they now also share the durable commit, so an acknowledged first

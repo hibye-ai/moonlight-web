@@ -301,6 +301,10 @@ impl App {
         &self.inner.login_admission
     }
 
+    pub async fn has_users(&self) -> Result<bool, AppError> {
+        self.inner.storage.has_users().await
+    }
+
     /// Test-only credential-check boundary gate (AR-01).
     #[cfg(test)]
     pub(crate) fn credential_check_gate(&self) -> &CredentialCheckGate {
