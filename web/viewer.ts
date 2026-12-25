@@ -862,7 +862,7 @@ class ViewerSidebar implements Component, Sidebar {
     private statusSlot = document.createElement("div")
     private selectDesktopTab: (tab: "controls" | "clipboard" | "status") => void = () => {}
     getClipboard() { return this.clipboard }
-    openDesktopTab(tab: "clipboard" | "status") { this.selectDesktopTab(tab); setSidebarExtended(true) }
+    openDesktopTab(tab: "clipboard" | "status") { this.selectDesktopTab(tab) }
     attachDesktop(session: DesktopSession) {
         this.statusSlot.appendChild(session.getStatusPanelElement())
         this.controls.appendChild(session.getInputControlsElement())

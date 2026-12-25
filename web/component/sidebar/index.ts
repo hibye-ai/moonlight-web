@@ -13,6 +13,14 @@ const sidebarButton = document.getElementById("sidebar-button")
 
 sidebarButton?.addEventListener("click", toggleSidebar)
 
+// Keep the backdrop through mouseup/touchend so dismissal never clicks the remote PC.
+sidebarRoot?.addEventListener("click", event => {
+    if (event.target === sidebarRoot) setSidebarExtended(false)
+})
+for (const type of ["mousedown", "mouseup", "touchstart", "touchmove", "touchend", "touchcancel"]) {
+    sidebarRoot?.addEventListener(type, event => event.stopPropagation())
+}
+
 let sidebarComponent: Sidebar | null = null
 
 export type SidebarEdge = "up" | "down" | "left" | "right"
@@ -55,6 +63,7 @@ export function setSidebar(sidebar: Sidebar | null) {
     }
 
     if (sidebarComponent) {
+        setSidebarExtended(false)
         // unmount
         sidebarComponent?.unmount(sidebarParent)
         sidebarComponent = null
