@@ -44,6 +44,17 @@ export class StreamClipboard {
     private receiveImageButton = document.createElement("button")
     private imagePreview = document.createElement("img")
     private featureStatus = document.createElement("p")
+    private directPaste = document.createElement("input")
+
+    canPasteText() {
+        return !this.disposed && !this.authRequired && this.sessionActive === true
+            && document.visibilityState === "visible" && this.hasFocus()
+    }
+
+    directPasteEnabled() {
+        return this.directPaste.checked
+    }
+
     private syncToggle = document.createElement("input")
     private syncDirection = document.createElement("select")
     private syncStatus = document.createElement("p")
@@ -889,7 +900,14 @@ export class StreamClipboard {
         this.featureStatus.className = "stream-clipboard-status"
         this.featureStatus.setAttribute("role", "status")
         this.featureStatus.setAttribute("aria-live", "polite")
-        section.append(title, textActions, imageTitle, imageActions, this.imagePreview, this.featureStatus)
+        const pasteLabel = document.createElement("label")
+        this.directPaste.type = "checkbox"
+        this.directPaste.id = "stream-direct-paste"
+        this.directPaste.autocomplete = "off"
+        pasteLabel.append(this.directPaste, getCurrentLanguage() === "ko-KR"
+            ? " 이번 세션에서 Ctrl+V로 내 텍스트 직접 입력 (최대 4096자, 줄바꿈 포함 · 원격 클립보드 유지)"
+            : " Ctrl+V types local text this session (4096 characters including newlines, remote clipboard unchanged)")
+        section.append(pasteLabel, title, textActions, imageTitle, imageActions, this.imagePreview, this.featureStatus)
         return section
     }
 

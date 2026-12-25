@@ -103,6 +103,7 @@ export class WorkerPipe implements WorkerReceiver {
     private pipeline: Pipeline
     private inspectedStats: Record<string, StatValue> = {}
     private inspectAt = -Infinity
+    private lastIdrAt = -Infinity
     private requestIdr = false
     private stopped = false
     private videoInFlight = 0
@@ -136,9 +137,13 @@ export class WorkerPipe implements WorkerReceiver {
     }
     pollRequestIdr(): boolean {
         this.inspectWorker()
-        const request = this.requestIdr
-        this.requestIdr = false
-        return request || ((this.base as any).pollRequestIdr?.() ?? false)
+        const now = performance.now()
+        if (this.requestIdr && now - this.lastIdrAt >= 500) {
+            this.requestIdr = false
+            this.lastIdrAt = now
+            return true
+        }
+        return (this.base as any).pollRequestIdr?.() ?? false
     }
 
     constructor(base: WorkerReceiver, pipeline: Pipeline, logger?: Logger, rendererOptions?: unknown) {
@@ -182,12 +187,15 @@ export class WorkerPipe implements WorkerReceiver {
         if (this.stopped) return
         if ("videoData" in input) {
             const unit = input.videoData
-            if (unit.type === "key" || this.pendingVideo.length >= 8 || this.pendingVideoBytes + unit.data.byteLength > 8 * 1024 * 1024) {
+            // Limit queued media time as well as bytes. Drop dependent deltas together.
+            const oldest = this.pendingVideo[0]
+            const stale = oldest && unit.timestampMicroseconds - oldest.timestampMicroseconds > 100000
+            if (unit.type === "key" || stale || this.pendingVideo.length >= 8 || this.pendingVideoBytes + unit.data.byteLength > 8 * 1024 * 1024) {
                 this.droppedVideo += this.pendingVideo.length
                 this.pendingVideo = []
                 this.pendingVideoBytes = 0
                 this.waitingForKey = unit.type !== "key"
-                if (this.waitingForKey) this.requestIdr = true
+                this.requestIdr = this.waitingForKey
             }
             if (this.waitingForKey || unit.data.byteLength > 8 * 1024 * 1024) {
                 this.waitingForKey = true

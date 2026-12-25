@@ -256,11 +256,8 @@ export class StreamStats {
         const transport = this.transport
         const stats = await transport.getStats()
         if (this.transport !== transport) return
-        for (const key in stats) {
-            const value = stats[key]
-
-            this.statsData.transport[key] = value
-        }
+        // Missing interval values and obsolete ICE pairs must disappear.
+        this.statsData.transport = { ...stats }
     }
     private async updateVideoStats() {
         const stats = {}

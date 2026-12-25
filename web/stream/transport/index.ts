@@ -76,6 +76,8 @@ export interface DataTransportChannel extends TransportChannelBase {
     addReceiveListener(listener: (data: ArrayBuffer) => void): void
     removeReceiveListener(listener: (data: ArrayBuffer) => void): void
 
+    /** Caller can overwrite the bytes immediately after return. */
+    sendBorrowed?(message: ArrayBuffer): void
     send(message: ArrayBuffer): void
     estimatedBufferedBytes(): number | null
 }

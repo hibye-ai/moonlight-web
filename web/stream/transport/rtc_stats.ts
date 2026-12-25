@@ -50,6 +50,7 @@ type StreamSnapshot = {
     packetsReceived: number | null
     packetsLost: number | null
     framesDropped: number | null
+    totalDecodeTime: number | null
     framesDecoded: number | null
     keyFramesDecoded: number | null
     nackCount: number | null
@@ -122,6 +123,7 @@ function snapshotOf(report: any, kind: RtcStreamKey): StreamSnapshot {
         packetsReceived: readNumber(report, "packetsReceived"),
         packetsLost: readNumber(report, "packetsLost"),
         framesDropped: readNumber(report, "framesDropped"),
+        totalDecodeTime: readNumber(report, "totalDecodeTime"),
         framesDecoded: readNumber(report, "framesDecoded"),
         keyFramesDecoded: readNumber(report, "keyFramesDecoded"),
         nackCount: readNumber(report, "nackCount"),
@@ -380,6 +382,15 @@ export class RtcStatsCollector {
             }
             stats[`${prefix}ActiveStream`] = (active?.label ?? "")
 
+            // Only pair counters from the same SSRC and interval.
+            let frames = 0, seconds = 0
+            for (const s of samples) {
+                if (!s.previous || s.countersReset) continue
+                const n = delta(s.current.framesDecoded, s.previous.framesDecoded)
+                const t = delta(s.current.totalDecodeTime, s.previous.totalDecodeTime)
+                if (n && t != null) { frames += n; seconds += t }
+            }
+            if (frames) set("webrtcVideoDecodeMeanMs", seconds * 1000 / frames)
             set(`${prefix}FramesDecoded`, sum(current("framesDecoded")))
             set(`${prefix}FramesDropped`, sum(current("framesDropped")))
             set(`${prefix}KeyFramesDecoded`, sum(current("keyFramesDecoded")))

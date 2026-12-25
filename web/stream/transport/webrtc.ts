@@ -437,6 +437,7 @@ export class WebRTCTransport implements Transport {
         // when the connection never produced an inbound-rtp report.
         statsData.webrtcAudioJitterPolicy = this.getAudioJitterPolicyName()
         const dataChannels = this.channels.filter((c): c is WebRTCDataTransportChannel => c instanceof WebRTCDataTransportChannel)
+        statsData.webrtcInputQueueAgeMs = Math.max(0, ...dataChannels.map(c => c.queueAgeMs))
         statsData.webrtcInputQueuedMessages = dataChannels.reduce((n, c) => n + c.queuedMessages, 0)
         statsData.webrtcInputBufferedBytes = dataChannels.reduce((n, c) => n + (c.estimatedBufferedBytes() ?? 0), 0)
         statsData.webrtcInputCoalesced = dataChannels.reduce((n, c) => n + c.coalesced, 0)
@@ -623,11 +624,12 @@ export class WebRTCDataTransportChannel implements DataTransportChannel {
 
     private disposed = false
     private queueBytes = 0
-    private queueSince = 0
+    private get queueSince() { return this.sendQueue[0]?.at ?? performance.now() }
     private queueTimer: ReturnType<typeof setTimeout> | null = null
     private onFailure: (() => void) | undefined
     coalesced = 0
     failures = 0
+    get queueAgeMs() { return this.sendQueue.length ? performance.now() - this.queueSince : 0 }
     get queuedMessages() { return this.sendQueue.length }
 
     constructor(label: string, channel: RTCDataChannel | null, logger?: Logger, onFailure?: () => void) {
@@ -655,16 +657,23 @@ export class WebRTCDataTransportChannel implements DataTransportChannel {
         this.channel = newChannel
         this.channel.addEventListener("open", this.boundTryDequeueSendQueue)
         this.channel.addEventListener("message", this.boundOnMessage)
-        this.channel.bufferedAmountLowThreshold = 64 * 1024
+        this.channel.bufferedAmountLowThreshold = this.highWater / 2
         this.channel.addEventListener("bufferedamountlow", this.boundTryDequeueSendQueue)
         this.tryDequeueSendQueue()
     }
 
-    private sendQueue: Array<ArrayBuffer> = []
+    // Bound stale pointer data in SCTP. Reliable key/button queues keep their capacity.
+    private get highWater() { return this.label.toUpperCase() === "MOUSE_ABSOLUTE" ? 4096 : 128 * 1024 }
+    private sendQueue: Array<{ data: ArrayBuffer, at: number }> = []
+    // RTCDataChannel.send copies the payload synchronously. The deferred
+    // path below owns a slice, including while the channel is opening.
+    sendBorrowed(message: ArrayBuffer): void {
+        this.send(message)
+    }
     send(message: ArrayBuffer): void {
         if (this.disposed) return
         if (this.channel?.readyState === "closed" || this.channel?.readyState === "closing") { this.fail(); return }
-        if (this.channel?.readyState === "open" && !this.sendQueue.length && this.channel.bufferedAmount < 128 * 1024) {
+        if (this.channel?.readyState === "open" && !this.sendQueue.length && this.channel.bufferedAmount < this.highWater) {
             try { this.channel.send(message); return } catch { this.fail(); return }
         }
         // Only absolute coordinates supersede earlier messages. Relative movement,
@@ -675,8 +684,7 @@ export class WebRTCDataTransportChannel implements DataTransportChannel {
             this.queueBytes = 0
         }
         if (this.sendQueue.length >= 256 || this.queueBytes + message.byteLength > 512 * 1024) { this.fail(); return }
-        if (!this.sendQueue.length) this.queueSince = performance.now()
-        this.sendQueue.push(message.slice(0))
+        this.sendQueue.push({ data: message.slice(0), at: performance.now() })
         this.queueBytes += message.byteLength
         this.armQueueTimer()
     }
@@ -689,7 +697,7 @@ export class WebRTCDataTransportChannel implements DataTransportChannel {
                 if (this.label.toUpperCase() === "MOUSE_ABSOLUTE") this.clearQueue()
                 else this.fail()
             } else this.tryDequeueSendQueue()
-        }, 100)
+        }, this.channel?.readyState === "open" ? 16 : 100)
     }
     private clearQueue() {
         this.sendQueue = []
@@ -717,8 +725,8 @@ export class WebRTCDataTransportChannel implements DataTransportChannel {
             this.armQueueTimer()
             return
         }
-        while (this.sendQueue.length && this.channel.bufferedAmount < 128 * 1024) {
-            const message = this.sendQueue[0]
+        while (this.sendQueue.length && this.channel.bufferedAmount < this.highWater) {
+            const message = this.sendQueue[0].data
             try { this.channel.send(message) } catch { this.fail(); return }
             this.sendQueue.shift()
             this.queueBytes -= message.byteLength

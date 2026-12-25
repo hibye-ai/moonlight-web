@@ -1,3 +1,4 @@
+import { liveMetrics } from "./live_metrics.js"
 import { Stream, InfoEvent } from "../stream/index.js"
 import { getCurrentLanguage } from "../i18n.js"
 import { showModal } from "../component/modal/index.js"
@@ -255,7 +256,11 @@ export class DesktopSession {
         const state = this.connection.getView().state
         const live = state === "connected" || state === "stalled"
         if (live) this.history.sample(this.now(), stream.getTransportKind(), this.doc.visibilityState === "visible", stats)
+        let next: number | null = null
         if (live && this.doc.visibilityState === "visible") {
+            if (stream.getSessionBitrate() !== this.quality.getRecommendation().currentKbps) {
+                this.quality.setCurrent(stream.getSessionBitrate(), { manual: false })
+            }
             const counters = stream.getMediaCounters()
             const n = (value: unknown): number | null => typeof value === "number" && Number.isFinite(value) ? value : null
             this.connection.onMediaVerdict(this.progress.sample({ at: this.now(),
@@ -265,9 +270,12 @@ export class DesktopSession {
             }))
             const before = this.quality.getRecommendation()
             const rec = this.quality.sample(stats)
+            if (this.advisor && !rec.manual && !this.applying) next = stream.stageBitrate?.(rec.targetKbps) ?? null
             if (before.kind !== rec.kind || before.targetKbps !== rec.targetKbps) this.bus.record("quality.recommendation", { kind: rec.kind, targetKbps: rec.targetKbps })
             if (this.advisor && this.now() - this.lastAdvisorAt >= 5000) { this.lastAdvisorAt = this.now(); this.advisor.sample(stats) }
         }
+        this.panel.liveMetrics.textContent = live ? liveMetrics(stats, stream.getTransportKind(),
+            stream.getTransportDiagnostics?.()?.webRtcFallbackCount ?? 0, next) : ""
         this.health = live ? this.evaluator.sample(stats, this.now(), { audioState: observeAudioOutput(stream.getAudioPlayer()) }) : null
         const player = stream.getAudioPlayer()
         const outputs = collectAudioOutputs(player)

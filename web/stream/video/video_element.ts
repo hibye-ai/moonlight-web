@@ -63,6 +63,11 @@ export class VideoElementRenderer implements TrackVideoRenderer, VideoRenderer {
 
     private size: [number, number] | null = null
     private hdrEnabled: boolean = false
+    private frameCallbackId: number | null = null
+    private lastFrameCallbackAt: number | null = null
+    private receiveToDisplayMs: number | null = null
+    private presentationLeadMs: number | null = null
+    private disposed = false
 
     constructor() {
         this.videoElement.classList.add("video-stream")
@@ -93,6 +98,11 @@ export class VideoElementRenderer implements TrackVideoRenderer, VideoRenderer {
         this.size = [setup.width, setup.height]
     }
     cleanup(): void {
+        this.disposed = true
+        if (this.frameCallbackId != null) {
+            this.videoElement.cancelVideoFrameCallback(this.frameCallbackId)
+            this.frameCallbackId = null
+        }
         if (this.oldTrack) {
             this.stream.removeTrack(this.oldTrack)
         }
@@ -107,6 +117,31 @@ export class VideoElementRenderer implements TrackVideoRenderer, VideoRenderer {
         }
         stats.videoReadyState = this.videoElement.readyState
         stats.videoPaused = this.videoElement.paused ? 1 : 0
+        stats.videoFrameTimingSupported = typeof this.videoElement.requestVideoFrameCallback === "function" ? 1 : 0
+        if (this.lastFrameCallbackAt != null) stats.videoFrameCallbackAgeMs = Math.max(0, performance.now() - this.lastFrameCallbackAt)
+        if (this.receiveToDisplayMs != null) stats.videoReceiveToDisplayMs = this.receiveToDisplayMs
+        if (this.presentationLeadMs != null) stats.videoPresentationLeadMs = this.presentationLeadMs
+    }
+
+    private observeFrameTiming(): void {
+        if (this.disposed || this.frameCallbackId != null || typeof this.videoElement.requestVideoFrameCallback !== "function") return
+        this.frameCallbackId = this.videoElement.requestVideoFrameCallback((now, metadata) => {
+            this.frameCallbackId = null
+            if (this.disposed) return
+            this.lastFrameCallbackAt = now
+            this.receiveToDisplayMs = null
+            this.presentationLeadMs = null
+            // These timestamps share the browser performance clock. No absolute
+            // capture time, RTP timestamp, content or frame history is retained.
+            const receiveTime = (metadata as VideoFrameCallbackMetadata & { receiveTime?: number }).receiveTime
+            if (Number.isFinite(metadata.expectedDisplayTime)) {
+                this.presentationLeadMs = Math.max(0, metadata.expectedDisplayTime - now)
+                if (typeof receiveTime === "number" && Number.isFinite(receiveTime) && receiveTime <= metadata.expectedDisplayTime) {
+                    this.receiveToDisplayMs = metadata.expectedDisplayTime - receiveTime
+                }
+            }
+            this.observeFrameTiming()
+        })
     }
 
     setTrack(track: MediaStreamTrack): void {
@@ -116,6 +151,7 @@ export class VideoElementRenderer implements TrackVideoRenderer, VideoRenderer {
 
         this.stream.addTrack(track)
         this.oldTrack = track
+        this.observeFrameTiming()
     }
 
     pollRequestIdr(): boolean {

@@ -158,6 +158,7 @@ export class DesktopStatusPanel {
     private outputSelect: SelectComponent | null = null
     private outputKey = ""
 
+    readonly liveMetrics = el("div", "desktop-muted")
     private qualityCurrent = el("p", "desktop-status-main")
     private qualityRecommendation = el("p", "desktop-muted")
     private qualityApply: HTMLButtonElement
@@ -186,7 +187,8 @@ export class DesktopStatusPanel {
         this.loginButton.addEventListener("click", () => actions.openLogin())
         const connectionActions = el("div", "desktop-actions")
         connectionActions.append(this.cancelButton, this.loginButton, this.reconnectButton)
-        connection.append(sectionLabel(strings.connection.title), this.connectionState, this.connectionDetail, connectionActions)
+        connection.append(sectionLabel(strings.connection.title), this.connectionState, this.connectionDetail, connectionActions, this.liveMetrics)
+        this.liveMetrics.style.whiteSpace = "pre-line"
 
         // Audio
         const audio = el("section", "desktop-section")

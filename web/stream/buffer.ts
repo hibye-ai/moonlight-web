@@ -9,6 +9,7 @@ export class ByteBuffer {
     private limit: number = 0
     private littleEndian: boolean
     private buffer: Uint8Array
+    private readonly view: DataView
 
     constructor(length?: number, littleEndian?: boolean)
     constructor(buffer: Uint8Array, littleEndian?: boolean)
@@ -22,6 +23,7 @@ export class ByteBuffer {
             this.buffer = new Uint8Array(value ?? 0)
             this.limit = value ?? 0
         }
+        this.view = new DataView(this.buffer.buffer, this.buffer.byteOffset, this.buffer.byteLength)
     }
 
     private bytesUsed(amount: number, reading: boolean) {
@@ -30,7 +32,7 @@ export class ByteBuffer {
             throw "failed to read over the limit"
         }
     }
-    private useDataView(length: number, reading: boolean, index?: number): DataView {
+    private reserve(length: number, index?: number): number {
         let position = this.position
         if (index != null) {
             position = index
@@ -46,9 +48,9 @@ export class ByteBuffer {
         }
 
         if (index == null) {
-            this.bytesUsed(length, reading)
+            this.bytesUsed(length, false)
         }
-        return new DataView(this.buffer.buffer, position, length)
+        return position
     }
 
     putU8Array(data: Uint8Array, index?: number) {
@@ -118,51 +120,50 @@ export class ByteBuffer {
 
 
     putU8(data: number, index?: number) {
-        const view = this.useDataView(1, false, index)
-        view.setUint8(0, data)
+        const offset = this.reserve(1, index)
+        this.view.setUint8(offset, data)
     }
     putBool(data: boolean) {
         this.putU8(data ? 1 : 0)
     }
 
     putI8(data: number, index?: number) {
-        const view = this.useDataView(1, false, index)
-        view.setInt8(0, data)
+        const offset = this.reserve(1, index)
+        this.view.setInt8(offset, data)
     }
 
     putU16(data: number, index?: number) {
-        const view = this.useDataView(2, false, index)
-        view.setUint16(0, data, this.littleEndian)
+        const offset = this.reserve(2, index)
+        this.view.setUint16(offset, data, this.littleEndian)
     }
     putI16(data: number, index?: number) {
-        const view = this.useDataView(2, false, index)
-        view.setInt16(0, data, this.littleEndian)
+        const offset = this.reserve(2, index)
+        this.view.setInt16(offset, data, this.littleEndian)
     }
 
     putU32(data: number, index?: number) {
-        const view = this.useDataView(4, false, index)
-        view.setUint32(0, data, this.littleEndian)
+        const offset = this.reserve(4, index)
+        this.view.setUint32(offset, data, this.littleEndian)
     }
     putI32(data: number, index?: number) {
-        const view = this.useDataView(4, false, index)
-        view.setInt32(0, data)
+        const offset = this.reserve(4, index)
+        this.view.setInt32(offset, data)
     }
 
     putU64(data: number, index?: number) {
         const hi = Math.floor(data / 0x100000000)   // upper 32 bits
         const lo = data >>> 0                       // lower 32 bits
 
-        const view = this.useDataView(8, false, index)
+        const offset = this.reserve(8, index)
 
         if (this.littleEndian) {
-            view.setUint32(0, lo, true)
-            view.setUint32(4, hi, true)
+            this.view.setUint32(offset, lo, true)
+            this.view.setUint32(offset + 4, hi, true)
         } else {
-            view.setUint32(0, hi, false)
-            view.setUint32(4, lo, false)
+            this.view.setUint32(offset, hi, false)
+            this.view.setUint32(offset + 4, lo, false)
         }
 
-        this.bytesUsed(8, false)
     }
 
     putUtf8Raw(text: string) {
@@ -176,7 +177,7 @@ export class ByteBuffer {
     }
 
     putF32(data: number) {
-        const view = new DataView(this.buffer.buffer)
+        const view = this.view
         view.setFloat32(this.position, data, this.littleEndian)
         this.bytesUsed(4, false)
     }
@@ -187,19 +188,19 @@ export class ByteBuffer {
     }
 
     getU8(): number {
-        const view = new DataView(this.buffer.buffer)
+        const view = this.view
         const byte = view.getUint8(this.position)
         this.bytesUsed(1, true)
         return byte
     }
     getU16(): number {
-        const view = new DataView(this.buffer.buffer)
+        const view = this.view
         const byte = view.getUint16(this.position)
         this.bytesUsed(2, true)
         return byte
     }
     getU32(): number {
-        const view = new DataView(this.buffer.buffer)
+        const view = this.view
         const byte = view.getUint32(this.position)
         this.bytesUsed(4, true)
         return byte

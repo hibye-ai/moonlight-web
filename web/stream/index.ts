@@ -160,6 +160,22 @@ export class Stream implements Component {
     private autoReconnectEnabled = true
     private manualReconnectInFlight: Promise<boolean> | null = null
     private reconnectCancellation = 0
+    private nextBitrate: { kbps: number, at: number } | null = null
+
+    // Stage only. Never disconnect the host to implement adaptation.
+    stageBitrate(target: number | null) {
+        this.nextBitrate = target != null && Number.isFinite(target) && target > 0
+            ? { kbps: Math.min(this.bitrateCeilingKbps, Math.max(MIN_SESSION_BITRATE_KBPS, Math.round(target))), at: performance.now() }
+            : null
+        return this.nextBitrate?.kbps ?? null
+    }
+
+    private consumeBitrate() {
+        const pending = this.nextBitrate
+        this.nextBitrate = null
+        if (pending && performance.now() - pending.at < 30000) this.settings.bitrate = pending.kbps
+    }
+
     private bitrateCeilingKbps: number
     private hostSignals = 0
     private dataVideoPackets: number | null = null
@@ -962,6 +978,7 @@ export class Stream implements Component {
         return true
     }
     private async startStream(videoCodecSupport: VideoCodecSupport): Promise<void> {
+        this.consumeBitrate()
         const settings: StreamSettings = {
             bitrate_kbps: this.settings.bitrate,
             fps: this.settings.fps,
@@ -1225,6 +1242,7 @@ export class Stream implements Component {
         if (!Number.isFinite(kbps)) {
             return Promise.resolve(false)
         }
+        this.nextBitrate = null
         const floor = Math.min(MIN_SESSION_BITRATE_KBPS, this.bitrateCeilingKbps)
         this.settings.bitrate = Math.round(Math.max(floor, Math.min(kbps, this.bitrateCeilingKbps)))
         return this.reconnect(reason)

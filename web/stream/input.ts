@@ -109,6 +109,7 @@ export class StreamInput {
         throw `Failed to get channel ${id} as data transport channel`
     }
     setTransport(transport: Transport) {
+        this.resetMotion()
         this.keyboard = this.getDataChannel(transport, TransportChannelId.KEYBOARD)
 
         this.mouseReliable = this.getDataChannel(transport, TransportChannelId.MOUSE_RELIABLE)
@@ -139,6 +140,7 @@ export class StreamInput {
     }
 
     setConfig(config: StreamInputConfig) {
+        this.resetMotion()
         Object.assign(this.config, config)
 
         // Touch
@@ -164,6 +166,7 @@ export class StreamInput {
 
     // -- On Stream Start
     onStreamStart(capabilities: StreamCapabilities, streamerSize: [number, number]) {
+        this.resetMotion()
         this.connected = true
 
         this.capabilities = capabilities
@@ -189,7 +192,8 @@ export class StreamInput {
         }
 
 
-        const text = data.getData("text/plain")
+        const text = data.getData("text/plain").replace(/\r\n?/g, "\n")
+        if (text.includes("\0") || text.length > 8192 || Array.from(text).length > 4096) return
         if (text) {
 
             // Before sending text raise all keys
@@ -234,6 +238,7 @@ export class StreamInput {
     /// Release every key and mouse button this client sent as pressed (blur, disconnect,
     /// explicit "release all"). Safe to call repeatedly; nothing is sent when nothing is held.
     releaseAll() {
+        this.resetMotion()
         this.raiseAllKeys()
         for (const button of Array.from(this.pressedMouseButtons)) {
             this.sendMouseButton(false, button)
@@ -258,14 +263,17 @@ export class StreamInput {
         trySendChannel(this.keyboard, this.buffer)
     }
     sendText(text: string) {
-        this.buffer.reset()
-
-        this.buffer.putU8(1)
-
-        this.buffer.putU8(text.length)
-        this.buffer.putUtf8Raw(text)
-
-        trySendChannel(this.keyboard, this.buffer)
+        // The streamer reads a u8 count of Unicode scalar values. Even at
+        // four UTF-8 bytes per scalar each packet fits the 1024-byte buffer.
+        const chars = Array.from(text)
+        for (let i = 0; i < chars.length; i += 255) {
+            const chunk = chars.slice(i, i + 255)
+            this.buffer.reset()
+            this.buffer.putU8(1)
+            this.buffer.putU8(chunk.length)
+            this.buffer.putUtf8Raw(chunk.join(""))
+            trySendChannel(this.keyboard, this.buffer)
+        }
     }
 
     // -- Mouse
@@ -316,20 +324,46 @@ export class StreamInput {
         this.sendAccumulatedScroll(event.deltaX, -event.deltaY)
     }
 
+    // Packet type 0 followed by two big-endian i16 deltas. Only reuse
+    // storage when the transport guarantees a synchronous copy.
+    private readonly relativePacket = new DataView(new ArrayBuffer(5))
     sendMouseMove(movementX: number, movementY: number) {
-        this.buffer.reset()
-
-        this.buffer.putU8(0)
-        this.buffer.putI16(movementX)
-        this.buffer.putI16(movementY)
-
-        trySendChannel(this.mouseRelative, this.buffer)
+        const channel = this.mouseRelative
+        if (!channel) return
+        const packet = this.relativePacket
+        packet.setInt16(1, movementX)
+        packet.setInt16(3, movementY)
+        if (channel.sendBorrowed) channel.sendBorrowed(packet.buffer)
+        else channel.send(packet.buffer.slice(0))
     }
-    sendMouseMoveClientCoordinates(movementX: number, movementY: number, rect: DOMRect) {
-        const scaledMovementX = movementX / rect.width * this.streamerSize[0];
-        const scaledMovementY = movementY / rect.height * this.streamerSize[1];
+    private remainderX = 0
+    private remainderY = 0
+    private motionWidth = 0
+    private motionHeight = 0
 
-        this.sendMouseMove(scaledMovementX, scaledMovementY)
+    private resetMotion() {
+        this.remainderX = this.remainderY = 0
+    }
+
+    sendMouseMoveClientCoordinates(movementX: number, movementY: number, rect: DOMRect) {
+        const { width, height } = rect
+        if (width !== this.motionWidth || height !== this.motionHeight) {
+            this.resetMotion()
+            this.motionWidth = width
+            this.motionHeight = height
+        }
+        if (!(width > 0 && height > 0)) return
+
+        // Keep the remainder in the numerator so integer CSS sizes do not
+        // accumulate rounding error. Emit each nonzero move immediately.
+        const x = movementX * this.streamerSize[0] + this.remainderX
+        const y = movementY * this.streamerSize[1] + this.remainderY
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return
+        const dx = Math.round(x / width)
+        const dy = Math.round(y / height)
+        this.remainderX = x - dx * width
+        this.remainderY = y - dy * height
+        if (dx || dy) this.sendMouseMove(dx, dy)
     }
     sendMousePosition(x: number, y: number, referenceWidth: number, referenceHeight: number, reliable: boolean) {
         this.buffer.reset()
@@ -625,6 +659,10 @@ export class StreamInput {
                 this.touchGestureSuppressClick = true
             }
         }
+    }
+
+    hasActiveTouch() {
+        return this.primaryTouch != null
     }
 
     onTouchUpdate(rect: DOMRect) {
@@ -1029,6 +1067,10 @@ export class StreamInput {
     private gamepads: Array<{ gamepadIndex: number, oldState: GamepadState } | null> = []
     private gamepadRumbleInterval: number | null = null
 
+    hasGamepads() {
+        return this.bufferedControllers.length > 0 || this.gamepads.length > 0
+    }
+
     onGamepadConnect(gamepad: Gamepad) {
         if (!this.connected || !this.controllers) {
             this.bufferedControllers.push(gamepad.index)
@@ -1058,7 +1100,7 @@ export class StreamInput {
         }
 
         // Reset rumble
-        this.gamepadRumbleCurrent[0] = { lowFrequencyMotor: 0, highFrequencyMotor: 0, leftTrigger: 0, rightTrigger: 0 }
+        this.gamepadRumbleCurrent[gamepad.index] = { lowFrequencyMotor: 0, highFrequencyMotor: 0, leftTrigger: 0, rightTrigger: 0 }
 
         let capabilities = 0
 
@@ -1084,21 +1126,24 @@ export class StreamInput {
             }
         }
 
-        this.sendControllerAdd(this.gamepads.length - 1, SUPPORTED_BUTTONS, capabilities)
+        this.sendControllerAdd(id, SUPPORTED_BUTTONS, capabilities)
 
         if (gamepad.mapping != "standard") {
             console.warn(`[Gamepad]: Unable to read values of gamepad with mapping ${gamepad.mapping}`)
         }
     }
     onGamepadDisconnect(event: GamepadEvent) {
+        this.bufferedControllers = this.bufferedControllers.filter(id => id !== event.gamepad.index)
         const index = this.gamepads.findIndex(value => value?.gamepadIndex == event.gamepad.index)
         if (index != -1) {
-            const id = this.gamepads[index]?.gamepadIndex
-            if (id != null) {
-                this.sendControllerRemove(id)
-            }
+            this.sendControllerRemove(index)
 
             this.gamepads[index] = null
+            while (this.gamepads.length && !this.gamepads[this.gamepads.length - 1]) this.gamepads.pop()
+            if (!this.gamepads.length && this.gamepadRumbleInterval != null) {
+                window.clearInterval(this.gamepadRumbleInterval)
+                this.gamepadRumbleInterval = null
+            }
         }
     }
 
@@ -1112,12 +1157,14 @@ export class StreamInput {
             this.lastGamepadUpdate = performance.now()
         }
 
+        if (!this.gamepads.length) return
+        const pads = navigator.getGamepads()
         for (let gamepadId = 0; gamepadId < this.gamepads.length; gamepadId++) {
             const oldGamepadState = this.gamepads[gamepadId]
             if (oldGamepadState == null) {
-                return
+                continue
             }
-            const gamepad = navigator.getGamepads()[oldGamepadState.gamepadIndex]
+            const gamepad = pads[oldGamepadState.gamepadIndex]
             if (!gamepad) {
                 continue
             }

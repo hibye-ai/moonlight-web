@@ -238,6 +238,8 @@ export class VideoDecoderPipe implements DataVideoRenderer {
     }
 
     private decoderSetupFinished = false
+    private lastIdrAt = -Infinity
+    private idrRequests = 0
     private requestedIdr = false
     private needsKeyFrame = true
 
@@ -335,19 +337,14 @@ export class VideoDecoderPipe implements DataVideoRenderer {
 
     pollRequestIdr(): boolean {
         if (this.cleaned) return false
-        let requestIdr = this.recoveryPending && !this.requestedIdr
-
-        const estimatedQueueDelayMs = this.decoder.decodeQueueSize * 1000 / this.fps
-        if (estimatedQueueDelayMs > 200 && this.decoder.decodeQueueSize > 2) {
-            // Recover from a decoder backlog instead of playing stale frames.
-
-            if (!this.requestedIdr) {
-                requestIdr = true
-                this.reset()
-                this.resets++
-            }
-            console.debug(`Requesting idr because of decode queue size(${this.decoder.decodeQueueSize}) and estimated delay of the queue: ${estimatedQueueDelayMs}`)
+        if (this.decoder.decodeQueueSize > Math.max(2, Math.ceil(this.fps * 0.1))) {
+            this.reset()
+            this.resets++
+            this.recoveryPending = true
         }
+        // A lost request or keyframe must not leave the decoder waiting forever.
+        const now = performance.now()
+        let requestIdr = this.recoveryPending && (!this.requestedIdr || now - this.lastIdrAt >= 1000)
 
         if ("pollRequestIdr" in this.base && typeof this.base.pollRequestIdr == "function") {
             if (this.base.pollRequestIdr(...arguments)) {
@@ -356,6 +353,8 @@ export class VideoDecoderPipe implements DataVideoRenderer {
         }
 
         if (requestIdr) {
+            this.lastIdrAt = now
+            this.idrRequests++
             this.requestedIdr = true
         }
 
@@ -374,6 +373,7 @@ export class VideoDecoderPipe implements DataVideoRenderer {
     }
     async reportStats(stats: Record<string, StatValue>): Promise<void> {
         await this.base.reportStats?.(stats)
+        stats.videoIdrRequests = this.idrRequests
         stats.videoDecoderQueue = this.decoder.decodeQueueSize
         stats.videoDecoderQueueMs = this.decoder.decodeQueueSize * 1000 / Math.max(1, this.fps)
         stats.videoDecoderBootstrapDropped = this.bootstrapDropped
