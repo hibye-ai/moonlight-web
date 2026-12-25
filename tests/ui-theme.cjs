@@ -8,7 +8,8 @@ const {version,build}=JSON.parse(fs.readFileSync(path.join(dist,"ui-version.json
 ;(async()=>{
  const browser=await chromium.launch({executablePath:process.env.CHROMIUM})
  try {
-  const page=await browser.newPage()
+  const context=await browser.newContext()
+  const page=await context.newPage()
   const errors=[]
   page.on("pageerror",e=>errors.push(e.message))
   await page.route("**/*",route=>{
@@ -37,7 +38,7 @@ const {version,build}=JSON.parse(fs.readFileSync(path.join(dist,"ui-version.json
    await document.fonts.ready
   })
   await page.keyboard.press("Escape")
-  const button=page.locator(".ui-theme-row .rail-item")
+  const button=page.locator(".ui-theme-row .rail-item:not([data-ui-version])")
   const badge=page.locator("[data-ui-version]")
   const name=await button.getAttribute("aria-label")
   assert.ok(name && !name.includes(version))
@@ -52,17 +53,21 @@ const {version,build}=JSON.parse(fs.readFileSync(path.join(dist,"ui-version.json
     const layout=await page.evaluate(()=>{
      const box=el=>el.getBoundingClientRect()
      const label=box(document.querySelector("[data-ui-version]"))
-     const toggle=box(document.querySelector(".ui-theme-row .rail-item"))
+     const toggle=box(document.querySelector(".ui-theme-row .rail-item:not([data-ui-version])"))
+     const a=getComputedStyle(document.querySelector("[data-ui-version]"))
+     const b=getComputedStyle(document.querySelector(".ui-theme-row .rail-item:not([data-ui-version])"))
+     const same=["fontFamily","fontSize","padding","borderRadius","justifyContent","gap","minHeight"].every(k=>a[k]===b[k])
      const buttons=[...document.querySelectorAll(".rail button:not([data-ui-version])")].map(box)
-     return {inside:label.left>=0 && label.right<=innerWidth && label.bottom<=innerHeight && label.width>0,
+     return {same,inside:label.left>=0 && label.right<=innerWidth && label.bottom<=innerHeight && label.width>0,
       clear:buttons.every(b=>label.left>=b.right || label.right<=b.left || label.top>=b.bottom || label.bottom<=b.top),
       above:label.bottom<=toggle.top && Math.abs(label.left-toggle.left)<2 && Math.abs(label.width-toggle.width)<2,
       button:toggle.width>=40 && toggle.height>=36,overflow:document.documentElement.scrollWidth-innerWidth}
     })
-    assert.ok(layout.inside && layout.clear && layout.button && layout.overflow<=0 &&
+    assert.ok(layout.same && layout.inside && layout.clear && layout.button && layout.overflow<=0 &&
       layout.above,JSON.stringify({width,theme,layout}))
     await badge.click()
     await page.waitForSelector("#ui-update",{timeout:2000})
+    await page.waitForTimeout(200)
     const anchored=await page.evaluate(()=>{
      const b=document.querySelector("[data-ui-version]").getBoundingClientRect()
      const n=document.querySelector("#ui-update")
@@ -78,6 +83,57 @@ const {version,build}=JSON.parse(fs.readFileSync(path.join(dist,"ui-version.json
     assert.equal(await page.locator("#ui-update").count(),0)
     if(theme==="dark")await button.click()
     else {await button.focus();await page.keyboard.press("Enter")}
+   }
+  }
+  // Mount the actual viewer controls without opening a session. Only expose
+  // the private sidebar class in this intercepted, isolated browser response.
+  const stream=await page.context().newPage()
+  stream.on("pageerror",e=>errors.push(e.message))
+  await stream.route("**/*",route=>{
+   const url=new URL(route.request().url())
+   if(url.origin!=="https://test.invalid")return route.abort()
+   if(url.pathname==="/config.js")return route.fulfill({contentType:"text/javascript",body:"export default {}"})
+   if(url.pathname==="/viewer.js")return route.fulfill({contentType:"text/javascript",
+    body:fs.readFileSync(path.join(dist,"viewer.js"),"utf8")+"\nexport {ViewerSidebar}"})
+   if(url.pathname==="/stream.html")return route.fulfill({contentType:"text/html",body:`
+    <html class="stream" lang="ko-KR" data-theme-mode="dark" data-theme="dark"><head><meta charset="utf-8">
+    <link rel="stylesheet" href="styles/app.css"><script type="module" src="ui-notice-${build}.js"></script></head>
+    <body class="stream"><div id="root"></div><div class="sidebar-overlay sidebar-edge-left sidebar-show" id="sidebar-root">
+    <div class="sidebar-background"><button id="sidebar-button" class="sidebar-button"></button>
+    <div id="sidebar-parent" class="sidebar-content"></div></div></div></body></html>`})
+   return route.fulfill({path:path.join(dist,url.pathname)})
+  })
+  await stream.goto("https://test.invalid/stream.html")
+  await stream.evaluate(async()=>{
+   const {ViewerSidebar}=await import("/viewer.js")
+   const sidebar=new ViewerSidebar({isMuted:()=>false,onScreenKeyboardModeWillChange(){},
+    getInputConfig:()=>({mouseMode:"relative",touchMode:"mouseRelative"})},{},1)
+   sidebar.mount(document.querySelector("#sidebar-parent"))
+   await document.fonts.ready
+  })
+  await stream.locator("[data-ui-version]").click({timeout:3000})
+  for(const width of [1024,320]){
+   await stream.setViewportSize({width,height:720})
+   for(const theme of ["dark","light"]){
+    await stream.waitForFunction(t=>document.documentElement.dataset.theme===t,theme,{timeout:3000})
+    await stream.waitForTimeout(350)
+    await stream.locator("[data-ui-version]").hover()
+    await stream.waitForTimeout(200)
+    const ok=await stream.evaluate(()=>{
+     const n=document.querySelector("#ui-update")
+     if(!n)return false
+     const r=n.getBoundingClientRect()
+     const badge=document.querySelector("[data-ui-version]")
+     const b=badge.getBoundingClientRect()
+     const label=badge.querySelector(".btn-label")
+     const style=getComputedStyle(badge)
+     return getComputedStyle(label).color===style.color && getComputedStyle(label).fontFamily===style.fontFamily &&
+      badge.classList.contains("desktop-button") && r.left>=0 && r.right<=innerWidth &&
+      r.top>=0 && r.bottom<=innerHeight && (r.bottom<=b.top || r.top>=b.bottom)
+    })
+    assert.ok(ok,"stream bubble "+width+" "+theme)
+    if(process.env.SHOTS)await stream.screenshot({path:path.join(process.env.SHOTS,"stream-"+width+"-"+theme+".png")})
+    await button.click()
    }
   }
   assert.deepEqual(errors,[])

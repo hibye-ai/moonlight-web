@@ -22,6 +22,7 @@ const summary = "변경 사항 <img src=x>"
    const url=new URL(route.request().url())
    if(url.origin!=="https://test.invalid")return route.abort()
    const file=url.pathname.split("/").pop()
+   if(file==="theme.js" || file==="icons.js")return route.fulfill({path:path.join(dist,file==="theme.js"?file:"component/icons.js")})
    if(file==="ui-version.json"){
     assert.ok(url.searchParams.has("t"))
     checks++
