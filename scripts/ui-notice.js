@@ -1,14 +1,45 @@
 // The build prepends the loaded version to this independent module.
 const stream = document.body.classList.contains("stream")
-const selector = stream ? ".sidebar-stream-header-copy" : ".page-header-copy"
+const selector = stream ? ".sidebar-stream-header-copy" : ".rail-footer"
 const badge = document.createElement("small")
 badge.dataset.uiVersion = loaded
 badge.textContent = "UI v" + loaded
 badge.style.cssText = "display:block;color:var(--muted,inherit);font:500 12px/1.6 system-ui;margin-top:3px"
 
+if (!stream) {
+    const style = document.createElement("style")
+    style.textContent = `
+        .rail-footer .ui-theme-row { display:flex; align-items:center; min-width:0; gap:4px }
+        .ui-theme-row > .rail-item { flex:1; min-width:0; width:auto }
+        .ui-theme-row > small { color:var(--muted); font:500 11px/1.4 system-ui; white-space:nowrap; margin-right:8px }
+        @media (max-width:1080px) {
+            .rail-footer .ui-theme-row { flex-direction:column; gap:0 }
+            .ui-theme-row > .rail-item { width:100% }
+            .ui-theme-row > small { margin:0; font-size:10px }
+        }
+        @media (max-width:640px) {
+            .rail-footer .ui-theme-row { flex:1; min-width:50px }
+        }
+    `
+    document.head.append(style)
+    badge.removeAttribute("style")
+}
+
 function attach() {
     const host = document.querySelector(selector)
-    if (host && badge.parentElement !== host) host.append(badge)
+    if (!host) return
+    if (stream) {
+        host.append(badge)
+        return
+    }
+    // Keep the version outside the button. The shell replaces its icon and
+    // label on theme changes, and its accessible name must stay unchanged.
+    const theme = host.firstElementChild
+    if (!theme?.matches("button.rail-item")) return
+    const row = document.createElement("div")
+    row.className = "ui-theme-row"
+    theme.before(row)
+    row.append(theme, badge)
 }
 const observer = new MutationObserver(() => { if (!badge.isConnected) attach() })
 observer.observe(document.body, {childList:true, subtree:true})

@@ -4,6 +4,8 @@ The stable UI version comes from package.json. The Rust workspace version is ind
 
 ## Changes
 
+- **ui-v1.1.1** moves the home version label next to the theme switch, below it on compact layouts. Stream controls and update notices are unchanged.
+
 - **ui-v1.1.0** adds loaded-version labels, same-origin deployment checks, Korean summaries and optional refresh. The stream asks for confirmation before reloading.
 - **ui-v1.0.0** marks the earlier public frontend at e28cb53. It includes stream metrics, relative pointer handling, controller fixes, frame recovery and opt-in text paste. That build has no update checker.
 

@@ -42,8 +42,9 @@ const summary = "변경 사항 <img src=x>"
    await page.evaluate(cls=>{
     const el=document.createElement("div")
     el.className=cls
+    if(cls==="rail-footer")el.innerHTML='<button class="rail-item">Theme</button>'
     document.body.append(el)
-   },file==="stream"?"sidebar-stream-header-copy":"page-header-copy")
+   },file==="stream"?"sidebar-stream-header-copy":"rail-footer")
    await page.waitForSelector("[data-ui-version]",{timeout:3000})
    assert.equal(await page.locator("[data-ui-version]").textContent(),"UI v"+loaded)
    await page.waitForTimeout(60)
