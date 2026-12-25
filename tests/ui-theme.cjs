@@ -12,13 +12,13 @@ const {version,build}=JSON.parse(fs.readFileSync(path.join(dist,"ui-version.json
   const page=await context.newPage()
   const errors=[]
   page.on("pageerror",e=>errors.push(e.message))
+  let patch=0
+  const update=route=>route.fulfill({json:{...JSON.parse(fs.readFileSync(path.join(dist,"ui-version.json"))),
+   version:"2.0."+patch,summary:"스트림 연결 상태 표시를 개선하고 키보드 입력 오류를 수정했습니다."}})
   await page.route("**/*",route=>{
    const url=new URL(route.request().url())
    if(url.origin!=="https://test.invalid")return route.abort()
-   if(url.pathname==="/ui-version.json" && process.env.SHOTS){
-    const data=JSON.parse(fs.readFileSync(path.join(dist,"ui-version.json")))
-    return route.fulfill({json:{...data,version:"1.0.1",summary:"스트림 연결 상태 표시를 개선하고 키보드 입력 오류를 수정했습니다."}})
-   }
+   if(url.pathname==="/ui-version.json" && patch)return update(route)
    if(url.pathname==="/")return route.fulfill({contentType:"text/html",body:`
     <html lang="ko-KR" data-theme="dark"><head><meta charset="utf-8">
     <link rel="stylesheet" href="styles/app.css"><script type="module" src="ui-notice-${build}.js"></script></head>
@@ -48,7 +48,7 @@ const {version,build}=JSON.parse(fs.readFileSync(path.join(dist,"ui-version.json
     assert.equal(await page.locator("html").getAttribute("data-theme"),theme)
     assert.equal(await badge.count(),1)
     assert.equal(await page.locator(".page-header [data-ui-version]").count(),0)
-    assert.equal(await badge.textContent(),"UI v"+version)
+    assert.equal(await badge.textContent(),"버전")
     assert.equal(await button.getAttribute("aria-label"),name)
     const layout=await page.evaluate(()=>{
      const box=el=>el.getBoundingClientRect()
@@ -65,7 +65,9 @@ const {version,build}=JSON.parse(fs.readFileSync(path.join(dist,"ui-version.json
     })
     assert.ok(layout.same && layout.inside && layout.clear && layout.button && layout.overflow<=0 &&
       layout.above,JSON.stringify({width,theme,layout}))
-    await badge.click()
+    assert.equal(await page.getByRole("link",{name:"버전",exact:true}).count(),1)
+    patch++
+    await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")))
     await page.waitForSelector("#ui-update",{timeout:2000})
     await page.waitForTimeout(200)
     const anchored=await page.evaluate(()=>{
@@ -79,7 +81,8 @@ const {version,build}=JSON.parse(fs.readFileSync(path.join(dist,"ui-version.json
     assert.ok(anchored,"anchor at "+width)
     if(process.env.SHOTS && [1440,768,320].includes(width))
      await page.screenshot({path:path.join(process.env.SHOTS,width+"-"+theme+".png")})
-    await page.keyboard.press("Escape")
+    if(theme==="light")await page.mouse.click(width-2,2)
+    else await page.keyboard.press("Escape")
     assert.equal(await page.locator("#ui-update").count(),0)
     if(theme==="dark")await button.click()
     else {await button.focus();await page.keyboard.press("Enter")}
@@ -92,6 +95,7 @@ const {version,build}=JSON.parse(fs.readFileSync(path.join(dist,"ui-version.json
   await stream.route("**/*",route=>{
    const url=new URL(route.request().url())
    if(url.origin!=="https://test.invalid")return route.abort()
+   if(url.pathname==="/ui-version.json")return update(route)
    if(url.pathname==="/config.js")return route.fulfill({contentType:"text/javascript",body:"export default {}"})
    if(url.pathname==="/viewer.js")return route.fulfill({contentType:"text/javascript",
     body:fs.readFileSync(path.join(dist,"viewer.js"),"utf8")+"\nexport {ViewerSidebar}"})
@@ -103,6 +107,7 @@ const {version,build}=JSON.parse(fs.readFileSync(path.join(dist,"ui-version.json
     <div id="sidebar-parent" class="sidebar-content"></div></div></div></body></html>`})
    return route.fulfill({path:path.join(dist,url.pathname)})
   })
+  patch++
   await stream.goto("https://test.invalid/stream.html")
   await stream.evaluate(async()=>{
    const {ViewerSidebar}=await import("/viewer.js")
@@ -111,7 +116,7 @@ const {version,build}=JSON.parse(fs.readFileSync(path.join(dist,"ui-version.json
    sidebar.mount(document.querySelector("#sidebar-parent"))
    await document.fonts.ready
   })
-  await stream.locator("[data-ui-version]").click({timeout:3000})
+  await stream.getByRole("link",{name:"버전",exact:true}).waitFor({timeout:3000})
   for(const width of [1024,320]){
    await stream.setViewportSize({width,height:720})
    for(const theme of ["dark","light"]){

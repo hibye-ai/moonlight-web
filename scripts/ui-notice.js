@@ -7,21 +7,20 @@ const [{setButtonContent}, {applyTheme, getStoredTheme}] = await Promise.all([
     import(new URL("./component/icons.js", base)), import(new URL("./theme.js", base))
 ])
 const selector = stream ? ".sidebar-stream-header-copy" : ".rail-footer"
-const badge = document.createElement("button")
+const badge = document.createElement("a")
 badge.dataset.uiVersion = loaded
 badge.className = stream ? "btn desktop-button" : "rail-item"
-setButtonContent(badge, "info", "UI v" + loaded)
-badge.type = "button"
-badge.setAttribute("aria-expanded","false")
-badge.setAttribute("aria-controls","ui-update")
-badge.setAttribute("aria-haspopup","dialog")
+setButtonContent(badge, "info", "버전")
+badge.href = "https://github.com/hibye-ai/moonlight-web/releases"
+badge.target = "_blank"
+badge.rel = "noopener noreferrer"
 const style = document.createElement("style")
 style.textContent = `
  .rail-footer .ui-theme-row { display:flex; flex-direction:column; min-width:0; gap:inherit }
  .ui-theme-row > .rail-item { width:100% }
  .sidebar-stream-header-copy [data-ui-version] { align-self:flex-start; margin-top:6px }
  .sidebar-stream-header-copy [data-ui-version] .btn-label { font:inherit; color:inherit }
- [data-ui-version] { position:relative }
+ [data-ui-version] { position:relative; text-decoration:none; box-sizing:border-box }
  [data-ui-version][data-pending]::after {
     content:""; position:absolute; top:4px; right:4px; width:5px; height:5px; background:currentColor
  }
@@ -91,7 +90,7 @@ notice.id = "ui-update"
 notice.className = "context-menu-list"
 notice.lang = "ko"
 notice.setAttribute("role", "dialog")
-notice.setAttribute("aria-label","UI 버전 정보")
+notice.setAttribute("aria-label","버전 정보")
 notice.setAttribute("aria-live","polite")
 let requested = false
 let dismissed = ""
@@ -99,7 +98,6 @@ function closeNotice(restore = false) {
     dismissed = notice.dataset.version
     requested = false
     notice.remove()
-    badge.setAttribute("aria-expanded","false")
     if (restore && badge.isConnected) badge.focus({preventScroll:true})
 }
 
@@ -114,7 +112,6 @@ function place() {
     if (notice.isConnected) notice.style.pointerEvents = ""
     if (!visible) {
         notice.remove()
-        badge.setAttribute("aria-expanded","false")
         return
     }
     if (!notice.isConnected) document.body.append(notice)
@@ -126,7 +123,6 @@ function place() {
     notice.style.top = (below ? rect.bottom+12 : rect.top-notice.offsetHeight-12)+"px"
     notice.style.setProperty("--tip",center-left-1+"px")
     notice.toggleAttribute("data-below",below)
-    badge.setAttribute("aria-expanded","true")
 }
 const anchorObserver = new IntersectionObserver(place,{threshold:[0,1]})
 anchorObserver.observe(badge)
@@ -146,13 +142,6 @@ document.addEventListener("keydown",e=>{
         closeNotice(notice.contains(document.activeElement))
     }
 },true)
-badge.onclick = () => {
-    if (notice.isConnected) return closeNotice()
-    if (!notice.childElementCount) populate(loaded,"현재 사용 중인 UI 버전입니다.",false,false)
-    requested = true
-    place()
-    notice.querySelector("button")?.focus({preventScroll:true})
-}
 // Controls must not send mouse or keyboard actions into the game.
 for (const type of ["keydown","keyup","mousedown","mouseup","mousemove","touchstart","touchmove","touchend","wheel","click"]) {
     for (const el of [notice,badge]) el.addEventListener(type, e => e.stopPropagation())
@@ -180,9 +169,15 @@ function render({version, summary}) {
     const pending = newer(version, loaded)
     const updated = !pending && valid(last) && newer(loaded, last)
     if (!valid(last) || newer(loaded, last)) save("loaded", loaded)
+    if (!pending && !updated && notice.dataset.version !== version) {
+        closeNotice()
+        badge.removeAttribute("data-pending")
+        notice.replaceChildren()
+        return
+    }
     if (notice.dataset.version !== version || !notice.childElementCount) {
         closeNotice()
-        populate(version, summary, pending, updated)
+        populate(version, summary, pending)
         dismissed = ""
     }
     const later = read("later") === version && Number(read("until")) > Date.now()
@@ -190,13 +185,12 @@ function render({version, summary}) {
     place()
 }
 
-function populate(version, summary, pending, updated) {
+function populate(version, summary, pending) {
     badge.toggleAttribute("data-pending",pending)
-    badge.setAttribute("aria-label",badge.textContent + (pending ? " · 업데이트 안내" : " · 버전 정보"))
     notice.dataset.version = version
     notice.replaceChildren()
     const title = document.createElement("strong")
-    title.textContent = "UI v" + version + (pending ? " 업데이트가 있습니다" : updated ? " 업데이트가 적용됐습니다" : " · 현재 버전")
+    title.textContent = "버전 " + version + (pending ? " 업데이트가 있습니다" : " 업데이트가 적용됐습니다")
     const details = document.createElement("div")
     details.textContent = summary
     title.className = "desktop-status-main"

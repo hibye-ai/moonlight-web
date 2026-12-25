@@ -49,7 +49,7 @@ const summary = "변경 사항 <img src=x>"
     document.body.append(el)
    },file==="stream"?"sidebar-stream-header-copy":"rail-footer")
    await page.waitForSelector("[data-ui-version]",{timeout:3000})
-   assert.equal(await page.locator("[data-ui-version]").textContent(),"UI v"+loaded)
+   assert.equal(await page.locator("[data-ui-version]").textContent(),"버전")
    await page.waitForTimeout(60)
   }
   const notice=page.locator("#ui-update")
@@ -76,17 +76,29 @@ const summary = "변경 사항 <img src=x>"
   assert.equal(await notice.locator("img").count(),0)
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
   const badge=page.locator("[data-ui-version]")
-  await page.keyboard.press("Escape")
-  assert.equal(await notice.count(),0)
-  await badge.focus()
-  await page.keyboard.press("Enter")
-  assert.equal(await notice.count(),1)
-  await page.mouse.click(2,680)
-  assert.equal(await notice.count(),0)
-  await badge.click()
+  assert.equal(await badge.getAttribute("aria-label"),"버전")
+  assert.ok((await notice.innerText()).includes("버전 "+next))
   await notice.getByText("나중에").click();await poll()
+  const releases="https://github.com/hibye-ai/moonlight-web/releases"
+  await page.context().route("https://github.com/**",route=>route.fulfill({contentType:"text/html",body:"ok"}))
+  async function openLink(){
+   const link=page.getByRole("link",{name:"버전",exact:true})
+   for(const keyboard of [false,true]){
+    const popup=page.waitForEvent("popup",{timeout:3000})
+    if(keyboard)await link.press("Enter")
+    else await link.click()
+    const tab=await popup
+    await tab.waitForLoadState()
+    assert.equal(tab.url(),releases)
+    assert.ok(await tab.evaluate(()=>!window.opener && !document.referrer))
+    await tab.close()
+    assert.equal(await notice.count(),0)
+   }
+  }
+  await openLink()
   assert.equal(await notice.count(),0)
   await visit("stream")
+  await openLink()
   assert.equal(await notice.count(),0)
   await page.evaluate(()=>{document.querySelector(".sidebar-stream-header-copy").style.display="none"})
   published=later
@@ -102,7 +114,8 @@ const summary = "변경 사항 <img src=x>"
   loaded=published=later
   await visit("index")
   assert.match(await notice.innerText(),/적용/)
-  await notice.getByText("확인").click()
+  await page.keyboard.press("Escape")
+  assert.equal(await notice.count(),0)
   await visit("index");assert.equal(await notice.count(),0)
   published=[major,minor,patch+3].join(".")
   await poll()

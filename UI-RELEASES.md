@@ -15,6 +15,6 @@ Only with an explicit version request, update the stable MAJOR.MINOR.PATCH value
 
 ## Browser behavior
 
-The version button is above the theme switch on every home layout and in the stream menu. Click it to review details. A higher deployed version opens a bubble anchored to that button when visible. Escape or an outside click dismisses it. Later defers that version for 24 hours. Refresh requires explicit action and stream confirmation.
+The version link is above the theme switch on every home layout and in the stream menu. It opens the GitHub releases list in a new tab. A higher deployed version opens a bubble anchored to that link when visible. Escape or an outside click dismisses it. Later defers that version for 24 hours. Refresh requires explicit action and stream confirmation.
 
 Visible pages check their own origin on load, on return and every minute. First visits at the current version, rollbacks and same-version deployments stay silent. The manual channel ignores legacy manifests and uses separate storage keys so earlier 1.1.x history cannot suppress the next requested upgrade. Existing tabs keep their loaded UI until reloaded. Blocked storage limits deduplication to the page lifetime.
