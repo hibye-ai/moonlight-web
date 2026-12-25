@@ -1,23 +1,20 @@
-# UI releases
+# UI version policy
 
-The stable UI version comes from package.json. The Rust workspace version is independent. UI tags use ui-vMAJOR.MINOR.PATCH. The frontend build stamps a versioned notice module into the home and stream entry pages and writes ui-version.json with the short Korean uiSummary. This version identifies the update channel, not a checksum of a deployment's theme or server.
+Keep the displayed UI version unchanged for routine edits, fixes, builds, deployments and rollbacks. Change it only when the owner explicitly requests a version change. The current baseline is **1.0.0** with the latest functionality. The existing ui-v1.0.0 tag identifies an older commit. Historical tags and GitHub releases remain intact. Use the commit and build ID to identify deployed code.
 
-## Changes
+## Routine deployment
 
-- **ui-v1.1.1** moves the home version label next to the theme switch, below it on compact layouts. Stream controls and update notices are unchanged.
+1. Start from current main. Leave the version in package.json and the lockfile alone. Build with npm ci --ignore-scripts and npm run build. Run node --test tests/*.test.mjs. With Chromium configured as in [stream checks](tests/stream-checks.md), run node tests/ui-theme.cjs and node tests/ui-version.cjs.
+2. The build reads the UI version from package.json and derives a separate cache ID from frontend inputs. It writes ui-version.json and references ui-notice-BUILD.js from both entry pages. The Rust workspace version is independent. A changed build ID alone never triggers an update notice.
+3. Back up the entry pages and manifest. Stage immutable assets, preserve existing URLs, atomically replace the entry pages and publish the manifest last. Verify the served build, version and hashes. Revalidate HTML and bypass stale manifest caches. For rollback restore the prior manifest and entry pages. Keep existing assets for open tabs.
+4. Push reviewed changes normally. Do not automate version increments, tag creation or release publication.
 
-- **ui-v1.1.0** adds loaded-version labels, same-origin deployment checks, Korean summaries and optional refresh. The stream asks for confirmation before reloading.
-- **ui-v1.0.0** marks the earlier public frontend at e28cb53. It includes stream metrics, relative pointer handling, controller fixes, frame recovery and opt-in text paste. That build has no update checker.
+## Explicit version changes
 
-## Publish
+Only with an explicit version request, update the stable MAJOR.MINOR.PATCH value in package.json, synchronize the root npm lockfile fields and write a short Korean uiSummary. Keep the manual-v1 channel stable. Check that the requested upgrade is above already announced versions on this channel. Tags and GitHub releases require separate instructions. Never move existing tags.
 
-1. Start from the latest main and inspect tag-triggered workflows and hooks. Check that the intended tag is unused. Use npm version minor --no-git-tag-version or the appropriate patch or major increment. Update uiSummary in package.json and this changelog. Commit the npm lockfile together with package.json.
-2. Run npm ci --ignore-scripts, npm run build and node --test tests/*.test.mjs. With Playwright Core and Chromium configured as in [stream checks](tests/stream-checks.md), run node tests/ui-version.cjs. Review the diff for private data. Push the reviewed commit without rewriting history.
-3. Create the annotated UI tag at the reviewed commit and push only that tag. Create a GitHub release from the verified tag. Do not attach runtime configuration or deployment archives. Publishing a GitHub release alone does not trigger the browser notice.
-4. Back up the current entry pages and version manifest. Stage immutable assets first, including the new notice module. Keep old module URLs available. Atomically replace the entry pages, then replace ui-version.json last. Serve the manifest and HTML with revalidation and bypass stale proxy caches. Verify the served files against the build.
+## Browser behavior
 
-## Behavior and rollback
+The version button is above the theme switch on every home layout and in the stream menu. Click it to review details. A higher deployed version opens a bubble anchored to that button when visible. Escape or an outside click dismisses it. Later defers that version for 24 hours. Refresh requires explicit action and stream confirmation.
 
-Visible pages check on load, on return to the tab and every minute. The request stays beside the entry page on its origin and bypasses the browser cache. A new visitor running the deployed version gets no notice. A returning visitor already running an upgrade gets its summary once. Later defers the same version for 24 hours. Only version identifiers and a deferral timestamp are stored under a path-specific key. Blocked storage limits deduplication to the page lifetime. Background checks, malformed data and failed requests never reload the session.
-
-To roll back, restore the previous manifest first and entry pages next using atomic replacement. If the previous release predates the manifest, remove the new manifest from service and restore the original pages. Keep immutable assets for open tabs and leave tags intact. Clients suppress downgrade notices. Publish a higher patch version for the next corrected deployment. Tabs opened before the checker was installed need one manual visit to pick it up.
+Visible pages check their own origin on load, on return and every minute. First visits at the current version, rollbacks and same-version deployments stay silent. The manual channel ignores legacy manifests and uses separate storage keys so earlier 1.1.x history cannot suppress the next requested upgrade. Existing tabs keep their loaded UI until reloaded. Blocked storage limits deduplication to the page lifetime.

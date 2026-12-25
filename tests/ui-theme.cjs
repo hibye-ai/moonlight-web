@@ -4,7 +4,7 @@ const assert=require("node:assert/strict")
 const fs=require("node:fs")
 const path=require("node:path")
 const dist=process.argv[2] || "dist"
-const {version}=JSON.parse(fs.readFileSync(path.join(dist,"ui-version.json")))
+const {version,build}=JSON.parse(fs.readFileSync(path.join(dist,"ui-version.json")))
 ;(async()=>{
  const browser=await chromium.launch({executablePath:process.env.CHROMIUM})
  try {
@@ -14,9 +14,13 @@ const {version}=JSON.parse(fs.readFileSync(path.join(dist,"ui-version.json")))
   await page.route("**/*",route=>{
    const url=new URL(route.request().url())
    if(url.origin!=="https://test.invalid")return route.abort()
+   if(url.pathname==="/ui-version.json" && process.env.SHOTS){
+    const data=JSON.parse(fs.readFileSync(path.join(dist,"ui-version.json")))
+    return route.fulfill({json:{...data,version:"1.0.1",summary:"스트림 연결 상태 표시를 개선하고 키보드 입력 오류를 수정했습니다."}})
+   }
    if(url.pathname==="/")return route.fulfill({contentType:"text/html",body:`
     <html lang="ko-KR" data-theme="dark"><head><meta charset="utf-8">
-    <link rel="stylesheet" href="styles/app.css"><script type="module" src="ui-notice-${version}.js"></script></head>
+    <link rel="stylesheet" href="styles/app.css"><script type="module" src="ui-notice-${build}.js"></script></head>
     <body><div id="root" class="root"></div></body></html>`})
    return route.fulfill({path:path.join(dist,url.pathname)})
   })
@@ -32,7 +36,8 @@ const {version}=JSON.parse(fs.readFileSync(path.join(dist,"ui-version.json")))
    shell.mount(document.querySelector("#root"))
    await document.fonts.ready
   })
-  const button=page.locator(".ui-theme-row button")
+  await page.keyboard.press("Escape")
+  const button=page.locator(".ui-theme-row .rail-item")
   const badge=page.locator("[data-ui-version]")
   const name=await button.getAttribute("aria-label")
   assert.ok(name && !name.includes(version))
@@ -47,15 +52,30 @@ const {version}=JSON.parse(fs.readFileSync(path.join(dist,"ui-version.json")))
     const layout=await page.evaluate(()=>{
      const box=el=>el.getBoundingClientRect()
      const label=box(document.querySelector("[data-ui-version]"))
-     const toggle=box(document.querySelector(".ui-theme-row button"))
-     const buttons=[...document.querySelectorAll(".rail button")].map(box)
+     const toggle=box(document.querySelector(".ui-theme-row .rail-item"))
+     const buttons=[...document.querySelectorAll(".rail button:not([data-ui-version])")].map(box)
      return {inside:label.left>=0 && label.right<=innerWidth && label.bottom<=innerHeight && label.width>0,
       clear:buttons.every(b=>label.left>=b.right || label.right<=b.left || label.top>=b.bottom || label.bottom<=b.top),
-      side:label.left>=toggle.right,below:label.top>=toggle.bottom,
+      above:label.bottom<=toggle.top && Math.abs(label.left-toggle.left)<2 && Math.abs(label.width-toggle.width)<2,
       button:toggle.width>=40 && toggle.height>=36,overflow:document.documentElement.scrollWidth-innerWidth}
     })
     assert.ok(layout.inside && layout.clear && layout.button && layout.overflow<=0 &&
-      (width>1080?layout.side:layout.below),JSON.stringify({width,theme,layout}))
+      layout.above,JSON.stringify({width,theme,layout}))
+    await badge.click()
+    await page.waitForSelector("#ui-update",{timeout:2000})
+    const anchored=await page.evaluate(()=>{
+     const b=document.querySelector("[data-ui-version]").getBoundingClientRect()
+     const n=document.querySelector("#ui-update")
+     const r=n.getBoundingClientRect()
+     const tip=parseFloat(n.style.getPropertyValue("--tip"))+r.left+1
+     return r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight &&
+      Math.abs(r.bottom+12-b.top)<2 && Math.abs(tip-(b.left+b.width/2))<2
+    })
+    assert.ok(anchored,"anchor at "+width)
+    if(process.env.SHOTS && [1440,768,320].includes(width))
+     await page.screenshot({path:path.join(process.env.SHOTS,width+"-"+theme+".png")})
+    await page.keyboard.press("Escape")
+    assert.equal(await page.locator("#ui-update").count(),0)
     if(theme==="dark")await button.click()
     else {await button.focus();await page.keyboard.press("Enter")}
    }

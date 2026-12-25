@@ -1,7 +1,7 @@
 {
   "name": "moonlight-web",
-  "version": "1.1.1",
-  "uiSummary": "내 PC 제목 아래에 있던 UI 버전을 사이드바 테마 전환 버튼 옆으로 옮겼습니다. 좁은 화면에서는 버튼 아래에 표시됩니다.",
+  "version": "1.0.0",
+  "uiSummary": "사이드바 버전 표시와 접속 메뉴, 스트리밍 개선 기능이 포함되어 있습니다.",
   "description": "",
   "main": "web/index.ts",
   "watch": {
