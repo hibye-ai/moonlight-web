@@ -9,7 +9,7 @@ const [{setButtonContent}, {applyTheme, getStoredTheme}] = await Promise.all([
 const selector = stream ? ".sidebar-stream-header-copy" : ".rail-footer"
 const badge = document.createElement("a")
 badge.dataset.uiVersion = loaded
-badge.className = stream ? "btn desktop-button" : "rail-item"
+badge.className = stream ? "btn desktop-button" : "btn rail-item"
 setButtonContent(badge, "info", "버전")
 badge.href = "https://github.com/hibye-ai/moonlight-web/releases"
 badge.target = "_blank"
@@ -18,6 +18,7 @@ const style = document.createElement("style")
 style.textContent = `
  .rail-footer .ui-theme-row { display:flex; flex-direction:column; min-width:0; gap:inherit }
  .ui-theme-row > .rail-item { width:100% }
+ .ui-theme-row > .rail-item .icon { width:20px; height:20px }
  .sidebar-stream-header-copy [data-ui-version] { align-self:flex-start; margin-top:6px }
  .sidebar-stream-header-copy [data-ui-version] .btn-label { font:inherit; color:inherit }
  [data-ui-version] { position:relative; text-decoration:none; box-sizing:border-box }

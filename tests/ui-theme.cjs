@@ -56,7 +56,14 @@ const {version,build}=JSON.parse(fs.readFileSync(path.join(dist,"ui-version.json
      const toggle=box(document.querySelector(".ui-theme-row .rail-item:not([data-ui-version])"))
      const a=getComputedStyle(document.querySelector("[data-ui-version]"))
      const b=getComputedStyle(document.querySelector(".ui-theme-row .rail-item:not([data-ui-version])"))
-     const same=["fontFamily","fontSize","padding","borderRadius","justifyContent","gap","minHeight"].every(k=>a[k]===b[k])
+     const metrics=el=>{
+      const i=box(el.querySelector(".icon")),l=box(el.querySelector(".btn-label"))
+      const column=getComputedStyle(el).flexDirection==="column"
+      return [i.width,i.height,...(!l.width?[]:column?[l.top-i.bottom]:[l.left-i.right,i.y+i.height/2-l.y-l.height/2])]
+     }
+     const icon=metrics(document.querySelector("[data-ui-version]"))
+     const peer=metrics(document.querySelector(".ui-theme-row button"))
+     const same=icon.every((v,i)=>Math.abs(v-peer[i])<1) && Math.abs(label.height-toggle.height)<1 && ["display","alignItems","fontWeight","letterSpacing","fontFamily","fontSize","padding","borderRadius","justifyContent","gap","minHeight"].every(k=>a[k]===b[k])
      const buttons=[...document.querySelectorAll(".rail button:not([data-ui-version])")].map(box)
      return {same,inside:label.left>=0 && label.right<=innerWidth && label.bottom<=innerHeight && label.width>0,
       clear:buttons.every(b=>label.left>=b.right || label.right<=b.left || label.top>=b.bottom || label.bottom<=b.top),
