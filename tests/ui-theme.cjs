@@ -109,7 +109,7 @@ const {version,build}=JSON.parse(fs.readFileSync(path.join(dist,"ui-version.json
    if(url.pathname==="/stream.html")return route.fulfill({contentType:"text/html",body:`
     <html class="stream" lang="ko-KR" data-theme-mode="dark" data-theme="dark"><head><meta charset="utf-8">
     <link rel="stylesheet" href="styles/app.css"><script type="module" src="ui-notice-${build}.js"></script></head>
-    <body class="stream"><div id="root"></div><div class="sidebar-overlay sidebar-edge-left sidebar-show" id="sidebar-root">
+    <body class="stream"><div id="root"></div><div class="sidebar-overlay sidebar-edge-left" id="sidebar-root">
     <div class="sidebar-background"><button id="sidebar-button" class="sidebar-button"></button>
     <div id="sidebar-parent" class="sidebar-content"></div></div></div></body></html>`})
    return route.fulfill({path:path.join(dist,url.pathname)})
@@ -120,9 +120,11 @@ const {version,build}=JSON.parse(fs.readFileSync(path.join(dist,"ui-version.json
    const {ViewerSidebar}=await import("/viewer.js")
    const sidebar=new ViewerSidebar({isMuted:()=>false,onScreenKeyboardModeWillChange(){},
     getInputConfig:()=>({mouseMode:"relative",touchMode:"mouseRelative"})},{},1)
-   sidebar.mount(document.querySelector("#sidebar-parent"))
+   const {setSidebar}=await import("/component/sidebar/index.js")
+   setSidebar(sidebar)
    await document.fonts.ready
   })
+  await stream.locator("#sidebar-button").click({timeout:3000})
   await stream.getByRole("link",{name:"버전",exact:true}).waitFor({timeout:3000})
   for(const width of [1024,320]){
    await stream.setViewportSize({width,height:720})
