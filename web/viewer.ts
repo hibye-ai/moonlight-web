@@ -1,4 +1,5 @@
 import "./polyfill/index.js"
+import { readGamepads } from "./stream/gamepad.js"
 import { Api, apiGetHost, FetchError } from "./api.js";
 import { Component } from "./component/index.js";
 import { showNotification } from "./component/notification.js";
@@ -150,7 +151,7 @@ export class ViewerApp implements Component {
         this.listen(window, "gamepaddisconnected", this.onGamepadDisconnect.bind(this) as EventListener)
         this.listen(window, "pagehide", () => this.dispose())
         // Connect all gamepads
-        for (const gamepad of navigator.getGamepads()) {
+        for (const gamepad of readGamepads()) {
             if (gamepad != null) {
                 this.onGamepadAdd(gamepad)
             }

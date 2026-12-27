@@ -387,7 +387,7 @@ export class Stream implements Component {
                 this.clearControlReconnectTimer()
                 this.pendingWebRtcNegotiation?.cancel()
                 this.finishStartup("terminated")
-                this.input.releaseAll()
+                this.input.detachTransport()
                 this.debugLog(`ConnectionTerminated with code ${code}`, { type: "fatalDescription" })
                 this.emitLifecycle({ phase: "terminated", code })
             }
@@ -446,7 +446,7 @@ export class Stream implements Component {
 
         this.finishStartup("transportFailed")
         this.debugLog("Tried all configured transport options but no connection was possible", { type: "fatal" })
-        this.input.releaseAll()
+        this.input.detachTransport()
         this.emitLifecycle({ phase: "fatal" })
     }
 
@@ -508,6 +508,7 @@ export class Stream implements Component {
 
         const generation = ++this.connectionGeneration
         this.transportOverride = "websocket"
+        this.input.detachTransport()
         this.resetVideoReadyState()
         this.restartingControlSocket = true
 
@@ -1043,7 +1044,7 @@ export class Stream implements Component {
         this.pendingWebRtcNegotiation?.cancel()
         this.finishStartup("socketClosed")
         // Keys/buttons held on the old connection would otherwise stay "down" locally.
-        this.input.releaseAll()
+        this.input.detachTransport()
         this.emitLifecycle({ phase: "socketClosed" })
         this.scheduleControlReconnect()
     }
@@ -1146,7 +1147,7 @@ export class Stream implements Component {
             const generation = ++this.connectionGeneration
             this.controlSocketCancelled = false
             this.resetVideoReadyState()
-            this.input.releaseAll()
+            this.input.detachTransport()
             // Invalidate session-bound work before awaiting transport teardown. Quality
             // reconnects enter here directly, without the connection UI's manual action.
             this.emitLifecycle({ phase: "connecting" })
@@ -1333,7 +1334,7 @@ export class Stream implements Component {
         this.clearControlReconnectTimer()
         this.pendingWebRtcNegotiation?.cancel()
         this.finishStartup("stopped")
-        this.input.releaseAll()
+        this.input.detachTransport(true)
         this.emitLifecycle({ phase: "stopped" })
 
         if (!this.sendGeneralMessage("Stop")) {

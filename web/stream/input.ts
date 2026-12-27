@@ -1,7 +1,7 @@
 import { StreamCapabilities, StreamControllerCapabilities, StreamMouseButton, TransportChannelId } from "../api_bindings.js"
 import { showNotification } from "../component/notification.js"
 import { ByteBuffer, I16_MAX, U16_MAX, U8_MAX } from "./buffer.js"
-import { ControllerConfig, emptyGamepadState, extractGamepadState, GamepadState, SUPPORTED_BUTTONS } from "./gamepad.js"
+import { ControllerConfig, areGamepadStatesEqual, readGamepads, extractGamepadState, GamepadState, SUPPORTED_BUTTONS } from "./gamepad.js"
 import { convertToKey, convertToModifiers } from "./keyboard.js"
 import { convertToButton } from "./mouse.js"
 import { DataTransportChannel, Transport, TransportChannelIdKey, TransportChannelIdValue } from "./transport/index.js"
@@ -26,6 +26,23 @@ const DOUBLE_TAP_FIRST_TAP_MAX_TIME_MS = 100
 const DOUBLE_TAP_SECOND_TAP_MAX_TIME_MS = 200
 
 const CONTROLLER_RUMBLE_INTERVAL_MS = 60
+const CONTROLLER_REFRESH_MS = 100
+
+// Some browsers still expose the older pulse/type API, others list effects.
+type HapticActuator = GamepadHapticActuator & {
+    effects?: readonly string[]
+    type?: string
+    pulse?(magnitude: number, duration: number): Promise<boolean>
+}
+
+function rumbleEffects(actuator: HapticActuator): readonly string[] {
+    if (typeof actuator.playEffect !== "function") {
+        return typeof actuator.pulse === "function" ? ["dual-rumble"] : []
+    }
+    if (actuator.effects) return actuator.effects
+    if (actuator.type === "vibration" || actuator.type === "dual-rumble") return ["dual-rumble"]
+    return ["dual-rumble", "trigger-rumble"]
+}
 
 function trySendChannel(channel: DataTransportChannel | null, buffer: ByteBuffer) {
     if (!channel) {
@@ -108,7 +125,37 @@ export class StreamInput {
         }
         throw `Failed to get channel ${id} as data transport channel`
     }
+    private readonly touchListener = this.onTouchData.bind(this)
+    private readonly controllerListener = this.onControllerData.bind(this)
+
+    detachTransport(final = false) {
+        this.releaseAll()
+        this.touch?.removeReceiveListener(this.touchListener)
+        this.controllers?.removeReceiveListener(this.controllerListener)
+        this.keyboard = this.mouseReliable = this.mouseAbsolute = this.mouseRelative = null
+        this.touch = this.controllers = null
+        this.touchSupported = null
+        this.controllerInputs.length = 0
+        this.connected = false
+        if (final) {
+            this.bufferedControllers.length = 0
+        } else {
+            for (const pad of this.gamepads) {
+                if (pad) this.bufferedControllers.push(pad.gamepadIndex)
+            }
+        }
+        this.gamepads.length = 0
+        this.gamepadRumbleCurrent.length = 0
+        this.updateRumbleTimer()
+    }
+
     setTransport(transport: Transport) {
+        // A direct channel swap can happen after StreamStarted (e.g. a fallback).
+        if (this.controllers) {
+            const started = this.connected
+            this.detachTransport()
+            this.connected = started
+        }
         this.resetMotion()
         this.keyboard = this.getDataChannel(transport, TransportChannelId.KEYBOARD)
 
@@ -116,17 +163,10 @@ export class StreamInput {
         this.mouseAbsolute = this.getDataChannel(transport, TransportChannelId.MOUSE_ABSOLUTE)
         this.mouseRelative = this.getDataChannel(transport, TransportChannelId.MOUSE_RELATIVE)
 
-        if (this.touch) {
-            this.touch.removeReceiveListener(this.onTouchData.bind(this))
-        }
         this.touch = this.getDataChannel(transport, TransportChannelId.TOUCH)
-        this.touch.addReceiveListener(this.onTouchData.bind(this))
-
-        if (this.controllers) {
-            this.controllers.removeReceiveListener(this.onTouchData.bind(this))
-        }
+        this.touch.addReceiveListener(this.touchListener)
         this.controllers = this.getDataChannel(transport, TransportChannelId.CONTROLLERS)
-        this.controllers.addReceiveListener(this.onControllerData.bind(this))
+        this.controllers.addReceiveListener(this.controllerListener)
 
         this.controllerInputs.length = 0
         for (let i = 0; i < 16; i++) {
@@ -145,6 +185,7 @@ export class StreamInput {
 
         // Touch
         this.primaryTouch = null
+        this.cancelPendingTaps()
         this.touchTracker.clear()
     }
     getConfig(): StreamInputConfig {
@@ -244,6 +285,11 @@ export class StreamInput {
             this.sendMouseButton(false, button)
         }
         this.pressedMouseButtons.clear()
+        this.primaryTouch = null
+        this.cancelPendingTaps()
+        this.touchTracker.clear()
+        this.touchMouseAction = "default"
+        this.touchGestureSuppressClick = false
     }
 
     getPressedInputCount(): number {
@@ -539,11 +585,19 @@ export class StreamInput {
     private primaryTouch: number | null = null
     // If the next touch is a double tap?
     private nextTouchDoubleTap: boolean = false
+    private readonly pendingTaps = new Set<number>()
+
+    private cancelPendingTaps() {
+        for (const timer of this.pendingTaps) window.clearTimeout(timer)
+        this.pendingTaps.clear()
+        this.nextTouchDoubleTap = false
+    }
     // Set when the current gesture has already been consumed by a multi-touch
     // action. This prevents the remaining finger from becoming a click/right-click.
     private touchGestureSuppressClick: boolean = false
 
     private onTouchData(data: ArrayBuffer) {
+        if (!data.byteLength) return
         const buffer = new ByteBuffer(new Uint8Array(data))
         this.touchSupported = buffer.getBool()
     }
@@ -944,7 +998,8 @@ export class StreamInput {
                         this.nextTouchDoubleTap = true
 
                         // Schedule the click if it's not a double tap
-                        setTimeout(() => {
+                        const timer = window.setTimeout(() => {
+                            this.pendingTaps.delete(timer)
                             if (this.primaryTouch == null) {
                                 // no click present -> no double click -> We need to do the actual click
                                 doClick(false)
@@ -953,6 +1008,7 @@ export class StreamInput {
                                 this.nextTouchDoubleTap = false
                             }
                         }, DOUBLE_TAP_SECOND_TAP_MAX_TIME_MS)
+                        this.pendingTaps.add(timer)
                     } else {
                         this.nextTouchDoubleTap = false
                     }
@@ -988,10 +1044,10 @@ export class StreamInput {
             }
         }
 
+        this.cancelPendingTaps()
         this.touchTracker.clear()
         this.primaryTouch = null
         this.touchMouseAction = "default"
-        this.nextTouchDoubleTap = false
         this.touchGestureSuppressClick = false
         this.resetScrollRemainder()
     }
@@ -1042,7 +1098,8 @@ export class StreamInput {
     // Wait for stream to connect and then send controllers
     private bufferedControllers: Array<number> = []
     private registerBufferedControllers() {
-        const gamepads = navigator.getGamepads()
+        if (!this.connected || !this.controllers || !this.bufferedControllers.length) return
+        const gamepads = readGamepads()
 
         for (const index of this.bufferedControllers.splice(0)) {
             const gamepad = gamepads[index]
@@ -1052,7 +1109,7 @@ export class StreamInput {
         }
     }
 
-    private collectActuators(gamepad: Gamepad): Array<GamepadHapticActuator> {
+    private collectActuators(gamepad: Gamepad): HapticActuator[] {
         const actuators = []
         if ("vibrationActuator" in gamepad && gamepad.vibrationActuator) {
             actuators.push(gamepad.vibrationActuator)
@@ -1064,7 +1121,9 @@ export class StreamInput {
         return actuators
     }
 
-    private gamepads: Array<{ gamepadIndex: number, oldState: GamepadState } | null> = []
+    private gamepads: Array<{
+        gamepadIndex: number, oldState: GamepadState | null, lastSent: number, repeats: number
+    } | null> = []
     private gamepadRumbleInterval: number | null = null
 
     hasGamepads() {
@@ -1073,7 +1132,7 @@ export class StreamInput {
 
     onGamepadConnect(gamepad: Gamepad) {
         if (!this.connected || !this.controllers) {
-            this.bufferedControllers.push(gamepad.index)
+            if (this.bufferedControllers.indexOf(gamepad.index) === -1) this.bufferedControllers.push(gamepad.index)
             return
         }
 
@@ -1081,23 +1140,10 @@ export class StreamInput {
             return
         }
 
-        let id = -1
-        for (let i = 0; i < this.gamepads.length; i++) {
-            if (this.gamepads[i] == null) {
-                this.gamepads[i] = { gamepadIndex: gamepad.index, oldState: emptyGamepadState() }
-                id = i
-                break
-            }
-        }
-        if (id == -1) {
-            id = this.gamepads.length
-            this.gamepads.push({ gamepadIndex: gamepad.index, oldState: emptyGamepadState() })
-        }
-
-        // Start Rumble interval
-        if (this.gamepadRumbleInterval == null) {
-            this.gamepadRumbleInterval = window.setInterval(this.onGamepadRumbleInterval.bind(this), CONTROLLER_RUMBLE_INTERVAL_MS - 10)
-        }
+        const vacant = this.gamepads.indexOf(null)
+        const id = vacant === -1 ? this.gamepads.length : vacant
+        if (id >= 16) return
+        this.gamepads[id] = { gamepadIndex: gamepad.index, oldState: null, lastSent: 0, repeats: 0 }
 
         // Reset rumble
         this.gamepadRumbleCurrent[gamepad.index] = { lowFrequencyMotor: 0, highFrequencyMotor: 0, leftTrigger: 0, rightTrigger: 0 }
@@ -1106,23 +1152,9 @@ export class StreamInput {
 
         // Rumble capabilities
         for (const actuator of this.collectActuators(gamepad)) {
-            if ("effects" in actuator) {
-                const supportedEffects = actuator.effects as Array<string>
-
-                for (const effect of supportedEffects) {
-                    if (effect == "dual-rumble") {
-                        capabilities = StreamControllerCapabilities.CAPABILITY_RUMBLE
-                    } else if (effect == "trigger-rumble") {
-                        capabilities = StreamControllerCapabilities.CAPABILITY_TRIGGER_RUMBLE
-                    }
-                }
-            } else if ("type" in actuator && (actuator.type == "vibration" || actuator.type == "dual-rumble")) {
-                capabilities = StreamControllerCapabilities.CAPABILITY_RUMBLE
-            } else if ("playEffect" in actuator && typeof actuator.playEffect == "function") {
-                // we're just hoping at this point
-                capabilities = StreamControllerCapabilities.CAPABILITY_RUMBLE | StreamControllerCapabilities.CAPABILITY_TRIGGER_RUMBLE
-            } else if ("pulse" in actuator && typeof actuator.pulse == "function") {
-                capabilities = StreamControllerCapabilities.CAPABILITY_RUMBLE
+            for (const effect of rumbleEffects(actuator)) {
+                if (effect === "dual-rumble") capabilities |= StreamControllerCapabilities.CAPABILITY_RUMBLE
+                if (effect === "trigger-rumble") capabilities |= StreamControllerCapabilities.CAPABILITY_TRIGGER_RUMBLE
             }
         }
 
@@ -1140,25 +1172,23 @@ export class StreamInput {
 
             this.gamepads[index] = null
             while (this.gamepads.length && !this.gamepads[this.gamepads.length - 1]) this.gamepads.pop()
-            if (!this.gamepads.length && this.gamepadRumbleInterval != null) {
-                window.clearInterval(this.gamepadRumbleInterval)
-                this.gamepadRumbleInterval = null
-            }
+            delete this.gamepadRumbleCurrent[event.gamepad.index]
+            this.updateRumbleTimer()
         }
     }
 
     private lastGamepadUpdate: number = performance.now()
     onGamepadUpdate() {
+        if (!this.gamepads.length) return
+        const now = performance.now()
         if (this.config.controllerConfig.sendIntervalOverride != null) {
-            const now = performance.now()
             if (now - this.lastGamepadUpdate < (1000 / this.config.controllerConfig.sendIntervalOverride)) {
                 return
             }
-            this.lastGamepadUpdate = performance.now()
+            this.lastGamepadUpdate = now
         }
 
-        if (!this.gamepads.length) return
-        const pads = navigator.getGamepads()
+        const pads = readGamepads()
         for (let gamepadId = 0; gamepadId < this.gamepads.length; gamepadId++) {
             const oldGamepadState = this.gamepads[gamepadId]
             if (oldGamepadState == null) {
@@ -1174,49 +1204,41 @@ export class StreamInput {
             }
 
             const state = extractGamepadState(gamepad, this.config.controllerConfig)
-            if (state == oldGamepadState.oldState) {
+            // Per-pad WebRTC channels are unordered and unreliable. Repeat changes on
+            // two more polls and resend stable state periodically to repair lost releases.
+            if (!oldGamepadState.oldState || !areGamepadStatesEqual(state, oldGamepadState.oldState)) {
+                oldGamepadState.oldState = state
+                oldGamepadState.repeats = 2
+            } else if (oldGamepadState.repeats > 0) {
+                oldGamepadState.repeats--
+            } else if (now - oldGamepadState.lastSent < CONTROLLER_REFRESH_MS) {
                 continue
             }
-            oldGamepadState.oldState = state
+            oldGamepadState.lastSent = now
 
             this.sendController(gamepadId, state)
         }
     }
 
     private onControllerData(data: ArrayBuffer) {
-        this.buffer.reset()
-
-        this.buffer.putU8Array(new Uint8Array(data))
-        this.buffer.flip()
-
-        // TODO: maybe move this into their respective controller channels?
-
-        const ty = this.buffer.getU8()
-        if (ty == 0) {
-            // Rumble
-            const id = this.buffer.getU8()
-            const lowFrequencyMotor = this.buffer.getU16() / U16_MAX
-            const highFrequencyMotor = this.buffer.getU16() / U16_MAX
-
-            const gamepadIndex = this.gamepads[id]?.gamepadIndex
-            if (gamepadIndex == null) {
-                return
-            }
-
-            this.setGamepadEffect(gamepadIndex, "dual-rumble", { lowFrequencyMotor, highFrequencyMotor })
-        } else if (ty == 1) {
-            // Trigger Rumble
-            const id = this.buffer.getU8()
-            const leftTrigger = this.buffer.getU16() / U16_MAX
-            const rightTrigger = this.buffer.getU16() / U16_MAX
-
-            const gamepadIndex = this.gamepads[id]?.gamepadIndex
-            if (gamepadIndex == null) {
-                return
-            }
-
-            this.setGamepadEffect(gamepadIndex, "trigger-rumble", { leftTrigger, rightTrigger })
-        }
+        if (data.byteLength < 6) return
+        const view = new DataView(data)
+        const type = view.getUint8(0)
+        const index = this.gamepads[view.getUint8(1)]?.gamepadIndex
+        if (index == null) return
+        const first = view.getUint16(2) / U16_MAX
+        const second = view.getUint16(4) / U16_MAX
+        const rumble = this.gamepadRumbleCurrent[index]
+        if (type === 0) {
+            rumble.lowFrequencyMotor = first
+            rumble.highFrequencyMotor = second
+        } else if (type === 1) {
+            rumble.leftTrigger = first
+            rumble.rightTrigger = second
+        } else return
+        const gamepad = readGamepads()[index]
+        if (gamepad) this.refreshGamepadRumble(rumble, gamepad)
+        this.updateRumbleTimer()
     }
 
     // -- Controller rumble
@@ -1225,29 +1247,24 @@ export class StreamInput {
         leftTrigger: number, rightTrigger: number
     }> = []
 
-    private setGamepadEffect(id: number, ty: "dual-rumble", params: { lowFrequencyMotor: number, highFrequencyMotor: number }): void
-    private setGamepadEffect(id: number, ty: "trigger-rumble", params: { leftTrigger: number, rightTrigger: number }): void
-
-    private setGamepadEffect(id: number, _ty: "dual-rumble" | "trigger-rumble", params: { lowFrequencyMotor: number, highFrequencyMotor: number } | { leftTrigger: number, rightTrigger: number }) {
-        const rumble = this.gamepadRumbleCurrent[id]
-
-        Object.assign(rumble, params)
-    }
-
-    private onGamepadRumbleInterval() {
-        for (let id = 0; id < this.gamepads.length; id++) {
-            const gamepadIndex = this.gamepads[id]?.gamepadIndex
-            if (gamepadIndex == null) {
-                continue
-            }
-
-            const rumble = this.gamepadRumbleCurrent[gamepadIndex]
-            const gamepad = navigator.getGamepads()[gamepadIndex]
-            if (gamepad && rumble) {
-                this.refreshGamepadRumble(rumble, gamepad)
-            }
+    private updateRumbleTimer() {
+        const active = this.gamepadRumbleCurrent.some(state => state.lowFrequencyMotor || state.highFrequencyMotor || state.leftTrigger || state.rightTrigger)
+        if (active && this.gamepadRumbleInterval == null) {
+            this.gamepadRumbleInterval = window.setInterval(() => {
+                const pads = readGamepads()
+                this.gamepadRumbleCurrent.forEach((state, index) => {
+                    const pad = pads[index]
+                    if (pad && (state.lowFrequencyMotor || state.highFrequencyMotor || state.leftTrigger || state.rightTrigger)) {
+                        this.refreshGamepadRumble(state, pad)
+                    }
+                })
+            }, CONTROLLER_RUMBLE_INTERVAL_MS - 10)
+        } else if (!active && this.gamepadRumbleInterval != null) {
+            window.clearInterval(this.gamepadRumbleInterval)
+            this.gamepadRumbleInterval = null
         }
     }
+
     private refreshGamepadRumble(
         rumble: {
             lowFrequencyMotor: number, highFrequencyMotor: number,
@@ -1255,54 +1272,33 @@ export class StreamInput {
         },
         gamepad: Gamepad
     ) {
-        // Browsers are making this more complicated than it is
-
-        const actuators = this.collectActuators(gamepad)
-
-        for (const actuator of actuators) {
-            if ("effects" in actuator) {
-                const supportedEffects = actuator.effects as Array<string>
-
-                for (const effect of supportedEffects) {
-                    if (effect == "dual-rumble") {
-                        actuator.playEffect("dual-rumble", {
-                            duration: CONTROLLER_RUMBLE_INTERVAL_MS,
-                            weakMagnitude: rumble.lowFrequencyMotor,
-                            strongMagnitude: rumble.highFrequencyMotor
-                        })
-                    } else if (effect == "trigger-rumble") {
-                        actuator.playEffect("trigger-rumble", {
-                            duration: CONTROLLER_RUMBLE_INTERVAL_MS,
-                            leftTrigger: rumble.leftTrigger,
-                            rightTrigger: rumble.rightTrigger
-                        })
+        const duration = CONTROLLER_RUMBLE_INTERVAL_MS
+        for (const actuator of this.collectActuators(gamepad)) {
+            if (typeof actuator.playEffect === "function") {
+                for (const effect of rumbleEffects(actuator)) {
+                    if (effect === "dual-rumble") {
+                        this.tryRumble(() => actuator.playEffect(effect, {
+                            duration, weakMagnitude: rumble.lowFrequencyMotor, strongMagnitude: rumble.highFrequencyMotor
+                        }))
+                    } else if (effect === "trigger-rumble") {
+                        this.tryRumble(() => actuator.playEffect("trigger-rumble", {
+                            duration, leftTrigger: rumble.leftTrigger, rightTrigger: rumble.rightTrigger
+                        }))
                     }
                 }
-            } else if ("type" in actuator && (actuator.type == "vibration" || actuator.type == "dual-rumble")) {
-                actuator.playEffect(actuator.type as any, {
-                    duration: CONTROLLER_RUMBLE_INTERVAL_MS,
-                    weakMagnitude: rumble.lowFrequencyMotor,
-                    strongMagnitude: rumble.highFrequencyMotor
-                })
-            } else if ("playEffect" in actuator && typeof actuator.playEffect == "function") {
-                actuator.playEffect("dual-rumble", {
-                    duration: CONTROLLER_RUMBLE_INTERVAL_MS,
-                    weakMagnitude: rumble.lowFrequencyMotor,
-                    strongMagnitude: rumble.highFrequencyMotor
-                })
-                actuator.playEffect("trigger-rumble", {
-                    duration: CONTROLLER_RUMBLE_INTERVAL_MS,
-                    leftTrigger: rumble.leftTrigger,
-                    rightTrigger: rumble.rightTrigger
-                })
-            } else if ("pulse" in actuator && typeof actuator.pulse == "function") {
-                const weak = Math.min(Math.max(rumble.lowFrequencyMotor, 0), 1);
-                const strong = Math.min(Math.max(rumble.highFrequencyMotor, 0), 1);
-
-                const average = (weak + strong) / 2.0
-
-                actuator.pulse(average, CONTROLLER_RUMBLE_INTERVAL_MS)
+            } else if (typeof actuator.pulse === "function") {
+                const average = (rumble.lowFrequencyMotor + rumble.highFrequencyMotor) / 2
+                this.tryRumble(() => actuator.pulse!(average, duration))
             }
+        }
+    }
+
+    // Browser support and permission can change while a controller is connected.
+    private async tryRumble(play: () => Promise<unknown>) {
+        try {
+            await play()
+        } catch {
+            // Unsupported effects must not interrupt input or leak rejected promises.
         }
     }
 

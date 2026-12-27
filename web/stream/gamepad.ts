@@ -73,13 +73,13 @@ export function extractGamepadState(gamepad: Gamepad, config: ControllerConfig):
         }
     }
 
-    const leftTrigger = gamepad.buttons[6].value
-    const rightTrigger = gamepad.buttons[7].value
+    const leftTrigger = gamepad.buttons[6]?.value ?? 0
+    const rightTrigger = gamepad.buttons[7]?.value ?? 0
 
-    const leftStickX = gamepad.axes[0]
-    const leftStickY = gamepad.axes[1]
-    const rightStickX = gamepad.axes[2]
-    const rightStickY = gamepad.axes[3]
+    const leftStickX = gamepad.axes[0] ?? 0
+    const leftStickY = gamepad.axes[1] ?? 0
+    const rightStickX = gamepad.axes[2] ?? 0
+    const rightStickY = gamepad.axes[3] ?? 0
 
     return {
         buttonFlags,
@@ -106,15 +106,19 @@ export function emptyGamepadState(): GamepadState {
 
 export function areGamepadStatesEqual(a: GamepadState, b: GamepadState): boolean {
     return a.buttonFlags == b.buttonFlags
-        && areFloatsEqual(a.leftTrigger, b.leftTrigger)
-        && areFloatsEqual(a.rightTrigger, b.rightTrigger)
-        && areFloatsEqual(a.leftStickX, b.leftStickX)
-        && areFloatsEqual(a.leftStickY, b.leftStickY)
-        && areFloatsEqual(a.rightStickX, b.rightStickX)
-        && areFloatsEqual(a.rightStickY, b.rightStickY)
+        && a.leftTrigger === b.leftTrigger
+        && a.rightTrigger === b.rightTrigger
+        && a.leftStickX === b.leftStickX
+        && a.leftStickY === b.leftStickY
+        && a.rightStickX === b.rightStickX
+        && a.rightStickY === b.rightStickY
 }
 
-const FLOAT_COMPARE_MULTIPLIER = 100
-function areFloatsEqual(a: number, b: number): boolean {
-    return Math.round(a * FLOAT_COMPARE_MULTIPLIER) == Math.round(b * FLOAT_COMPARE_MULTIPLIER)
+// Permissions Policy can block gamepads even when the browser implements the API.
+export function readGamepads(): (Gamepad | null)[] {
+    try {
+        return navigator.getGamepads?.() ?? []
+    } catch {
+        return []
+    }
 }
