@@ -111,10 +111,27 @@ export function getBrowserProfileBackup(): unknown {
     }
 }
 
-export function restoreBrowserProfileBackup(value: any) {
-    if (!value || typeof value !== "object") return
-    if (typeof value.globalSettings === "string") localStorage.setItem("mlSettings", value.globalSettings)
-    if (typeof value.profiles === "string") localStorage.setItem(PROFILE_STORAGE_KEY, value.profiles)
+export function restoreBrowserProfileBackup(value: unknown) {
+    if (value == null) return
+    if (!isSettingsObject(value)) throw new Error("Invalid browser backup")
+    const { globalSettings, profiles } = value
+    for (const entry of [globalSettings, profiles]) {
+        if (entry != null && (typeof entry !== "string" || !isSettingsObject(JSON.parse(entry)))) {
+            throw new Error("Invalid browser settings")
+        }
+    }
+    // Validate both entries first. Undo the first write if the second exceeds quota.
+    const previous = typeof globalSettings === "string" ? localStorage.getItem("mlSettings") : null
+    if (typeof globalSettings === "string") localStorage.setItem("mlSettings", globalSettings)
+    try {
+        if (typeof profiles === "string") localStorage.setItem(PROFILE_STORAGE_KEY, profiles)
+    } catch (error) {
+        if (typeof globalSettings === "string") {
+            if (previous == null) localStorage.removeItem("mlSettings")
+            else localStorage.setItem("mlSettings", previous)
+        }
+        throw error
+    }
 }
 
 /// The user's network profile choice for a host, or null when none was chosen. Never

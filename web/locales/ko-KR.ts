@@ -156,6 +156,8 @@ export const koKR: Translations = {
         backupImport: "백업 복원",
         backupWarning: "백업 파일에는 비밀번호 해시와 호스트 페어링 개인 키가 포함됩니다. 안전하게 보관하세요. 로그인 세션 토큰은 포함되지 않습니다.",
         backupRestoreConfirm: "이 백업을 복원할까요? 현재 사용자·역할·호스트가 교체되고 모든 로그인 세션이 종료됩니다. 진행 중인 스트림은 먼저 종료하세요.",
+        backupExportFailed: "백업 파일을 만들지 못했습니다. 서버 연결과 브라우저 저장소 권한을 확인하세요.",
+        backupBrowserRestoreFailed: "서버 복원이 완료됐습니다. 이 브라우저의 설정은 복원하지 못했습니다. 서버를 다시 복원할 필요는 없습니다.",
         backupRestoreFailed: "백업 복원에 실패했습니다. 파일을 확인하고 진행 중인 스트림이 없는지 확인하세요.",
         backupInvalid: "올바른 Moonlight Web 백업 파일이 아닙니다.",
         addUser: "사용자 추가",

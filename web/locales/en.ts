@@ -154,6 +154,8 @@ export const en = {
         backupImport: "Restore backup",
         backupWarning: "The backup contains password hashes and host pairing private keys. Store it securely. Active login sessions are not included.",
         backupRestoreConfirm: "Restore this backup? Current users, roles and hosts will be replaced and all login sessions will be logged out. Stop active streams first.",
+        backupExportFailed: "Could not create the backup. Check the server connection and browser storage permissions.",
+        backupBrowserRestoreFailed: "Server restore completed. Settings for this browser could not be restored. You do not need to restore the server again.",
         backupRestoreFailed: "Backup restore failed. Check the file and make sure no stream is active.",
         backupInvalid: "This is not a valid Moonlight Web backup file.",
         addUser: "Add User",

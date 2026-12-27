@@ -156,6 +156,8 @@ export const zhCN: Translations = {
         backupImport: "恢复备份",
         backupWarning: "备份包含密码哈希和主机配对私钥，请妥善保存。不会包含登录会话令牌。",
         backupRestoreConfirm: "恢复此备份？当前用户、角色和主机将被替换，所有登录会话将注销。请先停止活动串流。",
+        backupExportFailed: "无法创建备份。请检查服务器连接和浏览器存储权限。",
+        backupBrowserRestoreFailed: "服务器已恢复，但此浏览器的设置未能恢复。无需再次恢复服务器。",
         backupRestoreFailed: "备份恢复失败。请检查文件并确认没有活动串流。",
         backupInvalid: "这不是有效的 Moonlight Web 备份文件。",
         addUser: "添加用户",

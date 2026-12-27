@@ -156,6 +156,8 @@ export const ptBR: Translations = {
         backupImport: "Restaurar backup",
         backupWarning: "O backup contém hashes de senha e chaves privadas de pareamento. Guarde-o com segurança. Sessões de login não são incluídas.",
         backupRestoreConfirm: "Restaurar este backup? Usuários, funções e hosts atuais serão substituídos e todas as sessões serão encerradas. Pare streams ativos primeiro.",
+        backupExportFailed: "Não foi possível criar o backup. Verifique a conexão com o servidor e as permissões de armazenamento do navegador.",
+        backupBrowserRestoreFailed: "O servidor foi restaurado. Não foi possível restaurar as configurações deste navegador. Não é necessário restaurar o servidor novamente.",
         backupRestoreFailed: "Falha ao restaurar o backup. Verifique o arquivo e se não há stream ativo.",
         backupInvalid: "Este não é um backup válido do Moonlight Web.",
         addUser: "Adicionar Usuário",

@@ -608,7 +608,6 @@ class BackupPanel implements Component {
         const exportButton = document.createElement("button")
         exportButton.type = "button"
         exportButton.innerText = I.admin.backupExport
-        exportButton.addEventListener("click", () => void this.exportBackup(exportButton))
         actions.appendChild(exportButton)
 
         const importButton = document.createElement("button")
@@ -622,12 +621,21 @@ class BackupPanel implements Component {
         this.fileInput.type = "file"
         this.fileInput.accept = "application/json,.json"
         this.fileInput.hidden = true
-        this.fileInput.addEventListener("change", () => void this.importBackup())
+        const busy = async (action: () => Promise<void>) => {
+            if (importButton.disabled || exportButton.disabled) return
+            importButton.disabled = exportButton.disabled = true
+            try {
+                await action()
+            } finally {
+                importButton.disabled = exportButton.disabled = false
+            }
+        }
+        exportButton.addEventListener("click", () => void busy(() => this.exportBackup()))
+        this.fileInput.addEventListener("change", () => void busy(() => this.importBackup()))
         this.root.appendChild(this.fileInput)
     }
 
-    private async exportBackup(button: HTMLButtonElement) {
-        button.disabled = true
+    private async exportBackup() {
         try {
             const server = await apiGetServerBackup(this.api)
             const bundle = {
@@ -646,8 +654,8 @@ class BackupPanel implements Component {
             link.click()
             link.remove()
             window.setTimeout(() => URL.revokeObjectURL(url), 0)
-        } finally {
-            button.disabled = false
+        } catch {
+            await showMessage(I.admin.backupExportFailed)
         }
     }
 
@@ -671,11 +679,17 @@ class BackupPanel implements Component {
 
         try {
             await apiRestoreServerBackup(this.api, bundle.server)
-            restoreBrowserProfileBackup(bundle.browser)
-            window.location.href = buildUrl("/")
         } catch {
             await showMessage(I.admin.backupRestoreFailed)
+            return
         }
+        // The server has replaced its data and ended all sessions at this point.
+        try {
+            restoreBrowserProfileBackup(bundle.browser)
+        } catch {
+            await showMessage(I.admin.backupBrowserRestoreFailed)
+        }
+        window.location.href = buildUrl("/")
     }
 
     mount(parent: HTMLElement): void { parent.appendChild(this.root) }

@@ -156,6 +156,8 @@ export const frFr: Translations = {
         backupImport: "Restaurer la sauvegarde",
         backupWarning: "La sauvegarde contient les hachages de mots de passe et les clés privées de jumelage. Conservez-la en lieu sûr. Les sessions ne sont pas incluses.",
         backupRestoreConfirm: "Restaurer cette sauvegarde ? Les utilisateurs, rôles et hôtes actuels seront remplacés et toutes les sessions seront fermées. Arrêtez d’abord les streams actifs.",
+        backupExportFailed: "Impossible de créer la sauvegarde. Vérifiez la connexion au serveur et les autorisations de stockage du navigateur.",
+        backupBrowserRestoreFailed: "Le serveur a été restauré. Les paramètres de ce navigateur n’ont pas pu être restaurés. Il est inutile de restaurer le serveur à nouveau.",
         backupRestoreFailed: "Échec de la restauration. Vérifiez le fichier et qu’aucun stream n’est actif.",
         backupInvalid: "Ce fichier n’est pas une sauvegarde Moonlight Web valide.",
         addUser: "Ajout d'un utilisateur",
