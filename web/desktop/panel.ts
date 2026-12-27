@@ -36,6 +36,9 @@ function setText(element: HTMLElement, text: string) {
 }
 
 export function connectionText(strings: DesktopStrings, view: ConnectionView): { main: string, detail: string } {
+    if (view.idleWarning) {
+        return { main: strings.connection.idleWarning, detail: strings.connection.idleHint }
+    }
     let main: string = strings.connection.states[view.state]
     if (view.state === "reconnecting" && view.attempt > 0 && view.maxAttempts > 0) {
         main = strings.connection.attempt(view.attempt, view.maxAttempts)
@@ -64,6 +67,7 @@ export class ConnectionBanner {
     readonly element = el("div", "stream-connection-banner")
     private text = el("p", "stream-connection-banner-text")
     private detail = el("p", "stream-connection-banner-detail")
+    private actions = el("div", "stream-connection-banner-actions")
     private reconnectButton: HTMLButtonElement
     private cancelButton: HTMLButtonElement
     private loginButton: HTMLButtonElement
@@ -78,7 +82,7 @@ export class ConnectionBanner {
         this.reconnectButton.addEventListener("click", () => actions.reconnect())
         this.cancelButton.addEventListener("click", () => actions.cancel())
         this.loginButton.addEventListener("click", () => actions.openLogin())
-        const buttons = el("div", "stream-connection-banner-actions")
+        const buttons = this.actions
         buttons.append(this.cancelButton, this.loginButton, this.reconnectButton)
         this.element.append(this.text, this.detail, buttons)
         // The banner sits above the input layer; keep its events away from the stream.
@@ -88,7 +92,10 @@ export class ConnectionBanner {
     }
 
     update(view: ConnectionView) {
-        const visible = view.state !== "connected" && view.state !== "stopped"
+        // The warning must let input through, including on small touch screens.
+        this.actions.style.display = view.idleWarning ? "none" : ""
+        this.element.style.pointerEvents = view.idleWarning ? "none" : ""
+        const visible = view.idleWarning || (view.state !== "connected" && view.state !== "stopped")
         this.element.hidden = !visible
         this.element.dataset.state = view.state
         const { main, detail } = connectionText(this.strings, view)

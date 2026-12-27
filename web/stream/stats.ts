@@ -127,7 +127,7 @@ export class StreamStats {
         }
     }
 
-    setTransport(transport: Transport) {
+    setTransport(transport: Transport | null) {
         if (this.statsChannel) {
             this.statsChannel.removeReceiveListener(this.rawDataListener)
             this.statsChannel = null
@@ -141,7 +141,7 @@ export class StreamStats {
         this.checkEnabled()
     }
     private checkEnabled() {
-        const shouldCollect = this.enabled || this.collectionEnabled
+        const shouldCollect = this.transport !== null && (this.enabled || this.collectionEnabled)
         if (shouldCollect && !this.taskObserver && typeof PerformanceObserver !== "undefined" && PerformanceObserver.supportedEntryTypes?.indexOf("longtask") !== -1) {
             try {
                 this.taskObserver = new PerformanceObserver(list => {

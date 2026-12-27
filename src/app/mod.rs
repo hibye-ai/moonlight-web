@@ -38,7 +38,6 @@ pub mod password;
 pub mod role;
 pub(crate) mod second_factor;
 pub mod storage;
-pub(crate) mod stream_cleanup;
 pub mod user;
 
 #[cfg(test)]
@@ -259,7 +258,6 @@ struct AppInner {
     /// Bounds how many PBKDF2 verifications occupy the blocking pool (MW-23).
     password_checks: PasswordCheckLimiter,
     pending_setups: second_factor::PendingSetups,
-    stream_cleanup: stream_cleanup::Registry,
     /// Test-only credential-check boundary gate (AR-01). Compiled out in production.
     #[cfg(test)]
     credential_check_gate: CredentialCheckGate,
@@ -286,7 +284,6 @@ impl App {
             login_admission: LoginAdmission::new(),
             password_checks: PasswordCheckLimiter::new(),
             pending_setups: Default::default(),
-            stream_cleanup: Default::default(),
             #[cfg(test)]
             credential_check_gate: CredentialCheckGate::default(),
         };

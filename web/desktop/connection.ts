@@ -10,7 +10,7 @@ import { DiagnosticsBus } from "./diagnostics.js"
 
 export type ConnectionState = "connecting" | "connected" | "reconnecting" | "offline" | "authRequired" | "stalled" | "failed" | "stopped"
 
-export type ConnectionReason = "cancelled" | "exhausted" | "terminated" | "fatal" | "hostAppLaunchRejected" | "authDenied" | "offline" | "stalled" | "decoderStalled" | "stopped" | null
+export type ConnectionReason = "cancelled" | "exhausted" | "idle" | "terminated" | "fatal" | "hostAppLaunchRejected" | "authDenied" | "offline" | "stalled" | "decoderStalled" | "stopped" | null
 
 export type StartupStage = "controlSocketOpen" | "hostStreamReady" | "webrtcPeerConnected" | "firstVideoTrack" | "firstVideoPacket" | "finished"
 export type StartupOutcome = "videoReady" | "hostAppLaunchRejected" | "fatal" | "terminated" | "hostStartTimeout" | "socketClosed" | "fallback" | "transportFailed" | "cancelled" | "stopped" | "restarted"
@@ -19,6 +19,8 @@ export type StreamLifecycle =
     { phase: "startupTiming", stage: StartupStage, outcome?: StartupOutcome, elapsedMs: number, transport: "webrtc" | "websocket" | "unknown" } |
     { phase: "connecting" } |
     { phase: "connected" } |
+    { phase: "idleWarning", active: boolean } |
+    { phase: "idleDisconnected" } |
     { phase: "socketClosed" } |
     { phase: "retryScheduled", attempt: number, max: number, delayMs: number } |
     { phase: "retryExhausted" } |
@@ -56,6 +58,7 @@ export type ConnectionView = {
     maxAttempts: number
     canReconnect: boolean
     canCancel: boolean
+    idleWarning?: boolean
     verdict: ProgressVerdict
 }
 
@@ -84,6 +87,7 @@ export class ConnectionController {
     private manualStop = false
     private userCancelled = false
     private authDenied = false
+    private idleWarning = false
     private hostEnded = false
 
     private probedThisEpisode = false
@@ -111,6 +115,7 @@ export class ConnectionController {
             maxAttempts: this.maxAttempts,
             canReconnect: this.state !== "stopped",
             canCancel: this.state === "reconnecting",
+            idleWarning: this.idleWarning,
             verdict: this.verdict,
         }
     }
@@ -126,6 +131,7 @@ export class ConnectionController {
     private setState(state: ConnectionState, reason: ConnectionReason, detail?: Record<string, unknown>) {
         const changed = state !== this.state || reason !== this.reason
         const previous = this.state
+        if (state !== "connected" && state !== "stalled") this.idleWarning = false
         this.state = state
         this.reason = reason
         if (changed) {
@@ -189,6 +195,18 @@ export class ConnectionController {
                 this.userCancelled = false
                 this.hostEnded = false
                 this.setState("connected", null)
+                return
+            case "idleWarning":
+                this.idleWarning = event.active
+                this.emit()
+                return
+            case "idleDisconnected":
+                this.recoveryGeneration += 1
+                this.hostEnded = true
+                this.clearVisibleTimer()
+                this.deps.target.setAutoReconnectEnabled(false)
+                this.deps.target.releaseInput("disconnect")
+                this.setState("failed", "idle")
                 return
             case "socketClosed":
                 this.deps.target.releaseInput("disconnect")
@@ -339,7 +357,7 @@ export class ConnectionController {
     }
 
     onOffline() {
-        if (this.manualStop || this.disposed) return
+        if (this.manualStop || this.disposed || this.reason === "idle") return
         if (this.state === "authRequired" || this.reason === "hostAppLaunchRejected") return
         this.enterOffline()
     }

@@ -282,9 +282,9 @@ pub struct WebServerConfig {
     /// Zero disables the idle limit. The absolute session expiry always applies.
     #[serde(default = "default_session_idle_timeout_seconds")]
     pub session_idle_timeout_seconds: u64,
-    /// Grace period after an interrupted app stream. Zero disables automatic quit.
-    #[serde(default = "default_disconnected_app_timeout_seconds")]
-    pub disconnected_app_timeout_seconds: u64,
+    /// Disconnect the stream after this many seconds without input. Zero disables it.
+    #[serde(default = "default_stream_idle_timeout_seconds")]
+    pub stream_idle_timeout_seconds: u64,
     pub first_login_create_admin: bool,
     pub first_login_assign_global_hosts: bool,
     pub default_user_id: Option<u32>,
@@ -324,7 +324,7 @@ impl Default for WebServerConfig {
             allow_insecure_http_login: false,
             session_cookie_expiration: default_session_cookie_expiration(),
             session_idle_timeout_seconds: default_session_idle_timeout_seconds(),
-            disconnected_app_timeout_seconds: default_disconnected_app_timeout_seconds(),
+            stream_idle_timeout_seconds: default_stream_idle_timeout_seconds(),
             first_login_create_admin: true,
             first_login_assign_global_hosts: true,
             default_user_id: None,
@@ -341,7 +341,7 @@ fn default_bind_address() -> SocketAddr {
 fn default_session_cookie_secure() -> bool {
     false
 }
-fn default_disconnected_app_timeout_seconds() -> u64 {
+fn default_stream_idle_timeout_seconds() -> u64 {
     60 * 60
 }
 fn default_session_idle_timeout_seconds() -> u64 {

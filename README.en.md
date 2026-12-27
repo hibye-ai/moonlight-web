@@ -298,13 +298,13 @@ Most options have command line arguments or environment variables associated wit
 
 For the full list of values, see the [Rust config module](common/src/config.rs).
 
-### Disconnected app cleanup
+### Disconnecting idle streams
 
-When the last stream ends because a window closes or the connection drops, you have one hour to resume an app launched and connected through this web server. A successful resume cancels the timer. Another disconnect starts a full grace period. Time spent connected without input and the sign-in idle timeout do not count. Using Exit in the stream menu skips scheduling. Successfully quitting the app on the host clears any pending timer.
+After about an hour without remote input, the server disconnects that stream. Video and audio playback alone do not keep the connection open. A warning appears one minute beforehand. Using the mouse, keyboard, touchscreen or gamepad on the remote screen dismisses the warning and restarts the timer. After disconnection, select **Reconnect** to resume.
 
-Set `web_server.disconnected_app_timeout_seconds` in the existing configuration. The default is `3600` seconds. Set it to `0` to disable cleanup. Update the server, streamer and web client together. Timers are held in memory and disappear on server restart.
+When you close a tab or lose connectivity, the server releases the stream as soon as it detects the disconnect. It does not send a quit command to the host app. Host settings determine whether the app stays open. Sign-in expiration still applies independently.
 
-At expiry the server checks the paired host, current app and account permissions again. It skips cleanup if verification fails or if the web client only joined an app started elsewhere. **Sunshine can close every stream on the host when quitting an app.** A native client or another web server can resume or relaunch the same app without being detected. Consider disabling cleanup on shared hosts.
+Set `web_server.stream_idle_timeout_seconds` in the existing configuration. It defaults to `3600` seconds. Set it to `0` to disable idle disconnection. The one-minute warning appears for limits of at least 120 seconds. Update the server, streamer and web client together.
 
 ### Bind Address
 The address and port the website will run on

@@ -79,6 +79,7 @@ mod buffer;
 mod convert;
 mod dynamic_ice_servers;
 mod host_launch;
+mod input_activity;
 mod transport;
 mod video;
 
@@ -356,10 +357,11 @@ impl StreamConnection {
             let this = Arc::downgrade(&this);
 
             async move {
+                let mut activity = input_activity::InputActivity::default();
                 loop {
                     trace!("Polling new transport event");
                     let event = events.poll_event().await;
-                    trace!("Polled transport event: {event:?}");
+                    trace!("Polled transport event");
 
                     match event {
                         Ok(TransportEvent::SendIpc(message)) => {
@@ -396,7 +398,7 @@ impl StreamConnection {
                                 return;
                             };
 
-                            this.on_packet(packet).await;
+                            this.on_packet(packet, &mut activity, &mut ipc_sender).await;
                         }
                         Err(TransportError::Closed) | Ok(TransportEvent::Closed) => {
                             let Some(this) = this.upgrade() else {
@@ -456,14 +458,32 @@ impl StreamConnection {
         }
     }
 
-    async fn on_packet(&self, packet: InboundPacket) {
-        trace!(packet = ?packet, "received packet from client");
-
+    async fn on_packet(
+        &self,
+        packet: InboundPacket,
+        activity: &mut input_activity::InputActivity,
+        ipc: &mut IpcSender<StreamerIpcMessage>,
+    ) {
         let stream_lock = self.stream.read().await;
         let Some(stream) = stream_lock.as_ref() else {
-            warn!("Failed to send packet {packet:?} because of missing stream");
+            warn!("Failed to send input because of missing stream");
             return;
         };
+
+        // Both WebRTC and WebSocket reach this point after decoding user input.
+        // Never block the input path on the control channel.
+        if activity.should_report(&packet) && !ipc.try_send(StreamerIpcMessage::UserActivity) {
+            // A busy video queue should not lose the one input that dismissed a
+            // warning. Bound this retry to one reporting interval, off the hot path.
+            let mut retry = ipc.clone();
+            spawn(async move {
+                let _ = tokio::time::timeout(
+                    common::ipc::ACTIVITY_INTERVAL,
+                    retry.send(StreamerIpcMessage::UserActivity),
+                )
+                .await;
+            });
+        }
 
         let err = match packet {
             InboundPacket::General { message } => {
@@ -849,9 +869,6 @@ impl StreamConnection {
             }
         };
 
-        // start_stream uses this same cached serverinfo to choose launch vs
-        // resume. Do not re-query here: a new launch would look like a resume.
-        let launch_info = host.server_info().await?;
         let settings_clone = settings.clone();
         let moonlight_instance = self.moonlight.clone();
         let stream = spawn_blocking(move || {
@@ -869,13 +886,6 @@ impl StreamConnection {
             self.report_active_stream_conflict().await;
         }
         let stream = stream.context("failed to start Moonlight connection")?;
-
-        ipc_sender
-            .send(StreamerIpcMessage::HostConnected {
-                host_uuid: *launch_info.unique_id.as_bytes(),
-                previous_game: launch_info.current_game,
-            })
-            .await;
 
         let host_features = stream.host_features().unwrap_or_else(|err| {
             warn!("[Stream]: failed to get host features: {err:?}");

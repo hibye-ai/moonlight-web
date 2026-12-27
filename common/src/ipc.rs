@@ -19,6 +19,9 @@ use crate::{
     config::WebRtcConfig,
 };
 
+/// Maximum spacing between activity reports during continuous control input.
+pub const ACTIVITY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct StreamerConfig {
     pub webrtc: WebRtcConfig,
@@ -48,12 +51,8 @@ pub enum ServerIpcMessage {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum StreamerIpcMessage {
-    /// Sent only by the child after a successful Moonlight connection. The
-    /// previous game is the launch/resume decision made by the host client.
-    HostConnected {
-        host_uuid: [u8; 16],
-        previous_game: u32,
-    },
+    /// Rate-limited input notification from the transport, without any input data.
+    UserActivity,
     WebSocket(StreamServerMessage),
     WebSocketTransport(Bytes),
     HostAppLaunchRejected,

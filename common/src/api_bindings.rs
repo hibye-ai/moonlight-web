@@ -345,7 +345,7 @@ pub struct StreamSettings {
     pub hdr: bool,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, TS)]
+#[derive(Serialize, Deserialize, Debug, Clone, TS)]
 #[ts(export, export_to = EXPORT_PATH)]
 pub struct StreamPermissions {
     pub allow_add_hosts: bool,
@@ -562,7 +562,17 @@ pub enum StreamStartupError {
 
 #[derive(Serialize, Deserialize, Debug, TS)]
 #[ts(export, export_to = EXPORT_PATH)]
+#[serde(rename_all = "camelCase")]
+pub enum StreamIdleState {
+    Warning,
+    Resumed,
+    Disconnected,
+}
+
+#[derive(Serialize, Deserialize, Debug, TS)]
+#[ts(export, export_to = EXPORT_PATH)]
 pub enum StreamServerMessage {
+    StreamIdle(StreamIdleState),
     Setup {
         ice_servers: Vec<RtcIceServer>,
     },

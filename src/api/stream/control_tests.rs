@@ -15,6 +15,14 @@ struct Fixture {
 
 impl Fixture {
     async fn new(label: &str) -> Self {
+        Self::with_idle(
+            label,
+            common::config::WebServerConfig::default().stream_idle_timeout_seconds,
+        )
+        .await
+    }
+
+    async fn with_idle(label: &str, seconds: u64) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
             "stream-control-{label}-{}-{}",
@@ -24,6 +32,10 @@ impl Fixture {
         tokio::fs::create_dir_all(&dir).await.expect("fixture dir");
         let app = Data::new(
             App::new(Config {
+                web_server: common::config::WebServerConfig {
+                    stream_idle_timeout_seconds: seconds,
+                    ..Default::default()
+                },
                 data_storage: StorageConfig::Json {
                     path: dir.join("data.json").to_string_lossy().into_owned(),
                     session_expiration_check_interval: Duration::from_secs(3600),
@@ -780,72 +792,73 @@ async fn healthy_control_forwards_real_frames_and_reconnects_on_the_same_host() 
 }
 
 #[actix_web::test]
-async fn only_explicit_browser_exit_and_normal_host_termination_skip_cleanup() {
-    let fixture = Fixture::new("app-disconnect").await;
-    for (close, host_end, should_expire) in [
-        (Some(&b"\x03\xe8user-exit"[..]), None, false),
-        (Some(&b"\x03\xe8"[..]), None, true), // normal browser close during navigation
-        (Some(&b"\x03\xe9user-exit"[..]), None, true),
-        (None, None, true), // EOF without a close frame
-        (None, Some(0), false),
-        (None, Some(-1), true),
-    ] {
-        let (_response, session, stream, frames) = websocket().await;
-        let (lease, connections) = Lease::test_connection().await;
-        let mut script = String::from(
-            r#"
+async fn idle_control_answers_keepalives_and_releases_the_stream_without_logging_out() {
+    let fixture = Fixture::with_idle("idle", 1).await;
+    let (response, session, stream, frames) = websocket().await;
+    let record = fixture.dir.join("stop.json");
+    let script = r#"
 import json, sys
 sys.stdin.readline()
-print(json.dumps({"HostConnected": {"previous_game": 0, "host_uuid": [7] * 16}}), flush=True)
-"#,
-        );
-        if let Some(error_code) = host_end {
-            let end = StreamerIpcMessage::WebSocket(StreamServerMessage::ConnectionTerminated {
-                error_code,
-            });
-            let message = serde_json::to_string(&end).expect("termination");
-            script.push_str(&format!("print('{message}')\nprint('\"Stop\"')\n"));
+print(json.dumps({'WebSocket': {'ConnectionComplete': {
+    'capabilities': {'touch': False}, 'format': 1, 'width': 640, 'height': 480, 'fps': 60,
+    'audio_sample_rate': 48000, 'audio_channel_count': 2, 'audio_streams': 1,
+    'audio_coupled_streams': 1, 'audio_samples_per_frame': 240, 'audio_mapping': [0] * 8
+}}}))
+with open(RECORD, 'w') as out:
+    out.write(sys.stdin.readline())
+"#
+    .replace("RECORD", &format!("{record:?}"));
+    let (child, stdin, stdout, cleanup) = child(&script).await;
+    let guard = acquire_stream_session_lock(fixture.user_id, 8009).await;
+    let control = run_stream_control(
+        fixture.app.clone(),
+        UserAuth::Session(fixture.token),
+        fixture.permissions().await,
+        session,
+        stream,
+        child,
+        stdin,
+        stdout,
+        ServerIpcMessage::WebSocket(StreamClientMessage::SetTransport(TransportType::WebRTC)),
+        guard,
+        StreamDiagnosticGuard::new(8009, 1),
+    );
+    frames
+        .unbounded_send(Ok(client_frame(9, b"probe")))
+        .expect("fixture ping");
+    let pongs = async {
+        loop {
+            if frames
+                .unbounded_send(Ok(client_frame(10, b"moonlight-web")))
+                .is_err()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        script.push_str("sys.stdin.readline()\n");
-        let (child, stdin, stdout, cleanup) = child(&script).await;
-        let control = run_stream_control_with(
-            fixture.app.clone(),
-            UserAuth::Session(fixture.token),
-            fixture.permissions().await,
-            session,
-            stream,
-            child,
-            stdin,
-            stdout,
-            ServerIpcMessage::Stop,
-            acquire_stream_session_lock(fixture.user_id, 8016).await,
-            StreamDiagnosticGuard::new(8016, 42),
-            Vec::new(),
-            Some(lease),
-        );
-        if host_end.is_some() {
-            timeout(Duration::from_secs(4), control)
-                .await
-                .expect("host teardown");
-        } else {
-            let disconnect = async {
-                while connections() != Some(1) {
-                    tokio::task::yield_now().await;
-                }
-                if let Some(body) = close {
-                    frames
-                        .unbounded_send(Ok(client_frame(8, body)))
-                        .expect("close frame");
-                }
-                drop(frames);
-            };
-            timeout(Duration::from_secs(4), async {
-                tokio::join!(control, disconnect)
-            })
-            .await
-            .expect("control teardown");
+    };
+    let verify = async {
+        tokio::select! {
+            _ = control => {},
+            _ = pongs => panic!("control socket disappeared"),
         }
         assert!(!process_exists(cleanup.0));
-        assert_eq!(connections(), should_expire.then_some(0));
-    }
+        assert_eq!(
+            std::fs::read_to_string(record).expect("Stop record").trim(),
+            r#""Stop""#
+        );
+        let wire = actix_web::body::to_bytes(response.into_body())
+            .await
+            .expect("control socket frames");
+        let pong = b"\x8a\x05probe";
+        assert!(wire.windows(pong.len()).any(|part| part == pong));
+        let notice = br#"{"StreamIdle":"disconnected"}"#;
+        assert!(wire.windows(notice.len()).any(|part| part == notice));
+        assert!(wire.ends_with(b"\x88\x0e\x0f\xa1idle-timeout"));
+        let _next = acquire_stream_session_lock(fixture.user_id, 8009).await;
+        assert!(fixture.app.user_by_session(fixture.token).await.is_ok());
+    };
+    timeout(Duration::from_secs(5), verify)
+        .await
+        .expect("idle disconnect and lock release");
 }

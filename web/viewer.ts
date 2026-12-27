@@ -207,6 +207,12 @@ export class ViewerApp implements Component {
             const app = data.app
 
             document.title = `Stream: ${app.title}`
+        } else if (data.type === "lifecycle" && data.lifecycle.phase === "idleDisconnected") {
+            // Make the manual reconnect button accessible even in a captured game.
+            if (document.pointerLockElement) await this.exitPointerLock()
+            if ("keyboard" in navigator && navigator.keyboard && "unlock" in navigator.keyboard) {
+                await navigator.keyboard.unlock()
+            }
         } else if (data.type == "connectionComplete") {
             this.sidebar.onCapabilitiesChange(data.capabilities)
         }

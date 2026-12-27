@@ -35,7 +35,6 @@ use tracing::{Level, instrument, span};
 use crate::app::{
     App, AppError,
     host::{AppId, HostId},
-    stream_cleanup::{Lease, StreamTarget},
     user::AuthenticatedUser,
 };
 
@@ -389,8 +388,8 @@ pub async fn start_host(
                     }
                 };
 
-                let StreamTarget { address, port: http_port, pair: pair_info, lease } = host
-                    .stream_target(&mut user, app_id, &authorized_permissions)
+                let (address, http_port, pair_info) = host
+                    .stream_target(&mut user)
                     .await
                     .map_err(|err| startup::StartupError::Rejected {
                         message: "Failed to start stream because the host is not paired",
@@ -456,7 +455,6 @@ pub async fn start_host(
                 };
 
                 Ok(StartedStream {
-                    lease,
                     _stream_scope: stream_scope,
                     _active_stream_guard: ActiveStreamGuard::new(),
                     _stream_diagnostic_guard: StreamDiagnosticGuard::new(init.host_id, init.app_id),
@@ -479,7 +477,6 @@ pub async fn start_host(
         };
 
         let StartedStream {
-            lease,
             _stream_scope,
             _active_stream_guard,
             _stream_diagnostic_guard,
@@ -503,7 +500,6 @@ pub async fn start_host(
             stream_session_guard,
             _stream_diagnostic_guard,
             prefetched.into_messages(),
-            lease,
         )
         .await;
 
@@ -517,7 +513,6 @@ pub async fn start_host(
 
 /// Everything the initialization phase acquired and hands to the control loop.
 struct StartedStream {
-    lease: Option<Lease>,
     _stream_scope: tokio::sync::OwnedRwLockReadGuard<()>,
     _active_stream_guard: ActiveStreamGuard,
     _stream_diagnostic_guard: StreamDiagnosticGuard,
@@ -625,7 +620,6 @@ async fn run_stream_control(
         stream_session_guard,
         _stream_diagnostic_guard,
         Vec::new(),
-        None,
     )
     .await
 }
@@ -643,7 +637,6 @@ async fn run_stream_control_with(
     stream_session_guard: tokio::sync::OwnedMutexGuard<()>,
     _stream_diagnostic_guard: StreamDiagnosticGuard,
     prefetched: Vec<Message>,
-    mut lease: Option<Lease>,
 ) {
     static CHILD_COUNTER: AtomicUsize = AtomicUsize::new(0);
     let id = CHILD_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -667,6 +660,9 @@ async fn run_stream_control_with(
     // browser messages (or teardown Stop), without putting it in a competing
     // future that an already-buffered Close could cancel before it is polled.
     ipc_sender.send(init).await;
+    let idle_limit = Duration::from_secs(web_app.config().web_server.stream_idle_timeout_seconds);
+    let (activity, idle_timer) = idle::channel(idle_limit);
+    let mut close_reason = None;
     {
         // Selecting a termination reason drops all other scoped futures,
         // including a pending IPC send or authorization lookup.
@@ -685,24 +681,16 @@ async fn run_stream_control_with(
             }
         };
 
+        // This timer is independent of control pongs, media traffic, and sign-in expiry.
+        let idle = idle_timer.supervise(session.clone());
+        let mut pong_session = session.clone();
         let output = async {
             while let Some(message) = ipc_receiver.recv().await {
                 match message {
-                    StreamerIpcMessage::HostConnected {
-                        host_uuid,
-                        previous_game,
-                    } => {
-                        if let Some(lease) = &mut lease {
-                            lease.connected(host_uuid, previous_game);
-                        }
-                    }
+                    StreamerIpcMessage::UserActivity => activity.input(),
                     StreamerIpcMessage::WebSocket(message) => {
-                        if matches!(
-                            message,
-                            StreamServerMessage::ConnectionTerminated { error_code: 0 }
-                        ) && let Some(lease) = &mut lease
-                        {
-                            lease.intentional_exit();
+                        if matches!(message, StreamServerMessage::ConnectionComplete { .. }) {
+                            activity.connected();
                         }
                         if let Err(Closed) = send_ws_message(&mut session, message).await {
                             warn!(
@@ -770,7 +758,17 @@ async fn run_stream_control_with(
             }
             *last_client_activity.lock().await = Instant::now();
         }
-        let mut user_exit = false;
+        // Answer client keepalives without blocking the reader or counting a
+        // ping as input. Only the latest outstanding ping needs a response.
+        let (pings, mut pending_ping) = tokio::sync::watch::channel(actix_web::web::Bytes::new());
+        let pong = async {
+            while pending_ping.changed().await.is_ok() {
+                let payload = pending_ping.borrow_and_update().clone();
+                if pong_session.pong(&payload).await.is_err() {
+                    break;
+                }
+            }
+        };
         let inbound = async {
             loop {
                 let Some(Ok(message)) = stream.recv().await else {
@@ -779,15 +777,7 @@ async fn run_stream_control_with(
                 *last_client_activity.lock().await = Instant::now();
 
                 match message {
-                    Message::Close(reason) => {
-                        // Browsers also send normal close frames on navigation. Only
-                        // the explicit Exit action adds this exact reason.
-                        user_exit = reason.is_some_and(|r| {
-                            r.code == actix_ws::CloseCode::Normal
-                                && r.description.as_deref() == Some("user-exit")
-                        });
-                        break;
-                    }
+                    Message::Close(_) => break,
                     Message::Text(_) | Message::Binary(_) => {
                         // Never await ordinary-message capacity in the reader:
                         // Close/EOF/error must reach the supervisor even while
@@ -799,10 +789,10 @@ async fn run_stream_control_with(
                             break;
                         }
                     }
-                    Message::Ping(_)
-                    | Message::Pong(_)
-                    | Message::Continuation(_)
-                    | Message::Nop => {}
+                    Message::Ping(payload) => {
+                        pings.send_replace(payload);
+                    }
+                    Message::Pong(_) | Message::Continuation(_) | Message::Nop => {}
                 }
             }
         };
@@ -836,9 +826,14 @@ async fn run_stream_control_with(
             _ = output => {},
             _ = revalidation => {},
             _ = heartbeat => {},
-        }
-        if user_exit && let Some(lease) = &mut lease {
-            lease.intentional_exit();
+            _ = pong => {},
+            _ = idle => {
+                info!("[Stream]: disconnecting idle stream");
+                close_reason = Some(actix_ws::CloseReason {
+                    code: actix_ws::CloseCode::Other(4001),
+                    description: Some("idle-timeout".into()),
+                });
+            },
         }
     }
 
@@ -850,7 +845,7 @@ async fn run_stream_control_with(
     // Start reaping at the termination signal, independently of stdout EOF
     // and browser backpressure. Keep the writer alive for graceful Stop.
     let (closed, _) = tokio::join!(
-        timeout(STREAMER_SHUTDOWN_TIMEOUT, session.close(None)),
+        timeout(STREAMER_SHUTDOWN_TIMEOUT, session.close(close_reason)),
         reap_streamer_child(&mut child, STREAMER_SHUTDOWN_TIMEOUT),
     );
     if let Err(err) = closed {
@@ -885,6 +880,7 @@ mod authorization;
 mod authorization_tests;
 #[cfg(test)]
 mod control_tests;
+mod idle;
 #[cfg(test)]
 mod shutdown_tests;
 mod startup;

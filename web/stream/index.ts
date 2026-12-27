@@ -134,6 +134,7 @@ export class Stream implements Component {
     private controlReconnectTimer: number | null = null
     private restartingControlSocket = false
     private stopping = false
+    private idleDisconnected = false
     private hostAppLaunchRejected = false
     private pendingWebRtcNegotiation: { hostReady(): void, cancel(): void } | null = null
     private startupStartedAt = 0
@@ -288,7 +289,13 @@ export class Stream implements Component {
     private async onMessage(message: StreamServerMessage) {
         const generation = this.connectionGeneration
         if (!this.connectionCurrent(generation)) return
-        if ("DebugLog" in message) {
+        if ("StreamIdle" in message) {
+            if (message.StreamIdle === "disconnected") {
+                this.disconnectIdle()
+            } else {
+                this.emitLifecycle({ phase: "idleWarning", active: message.StreamIdle === "warning" })
+            }
+        } else if ("DebugLog" in message) {
             const debugLog = message.DebugLog
             if (debugLog.ty === "fatal" || debugLog.ty === "fatalDescription") {
                 this.stopping = true
@@ -472,11 +479,13 @@ export class Stream implements Component {
             }
             this.onWsOpen()
         })
-        ws.addEventListener("close", () => {
+        ws.addEventListener("close", event => {
             if (this.ws !== ws || !this.connectionCurrent(generation)) {
                 return
             }
-            this.onWsClose()
+            // The close code also covers a dropped final notification.
+            if (event.code === 4001) this.disconnectIdle()
+            else this.onWsClose()
         })
         ws.addEventListener("message", (event) => {
             if (this.ws !== ws || !this.connectionCurrent(generation)) {
@@ -824,8 +833,7 @@ export class Stream implements Component {
 
         return supportedVideoCodecs
     }
-    private async createVideoRenderer(): Promise<VideoCodecSupport | null> {
-        const generation = this.connectionGeneration
+    private releaseVideoRenderer() {
         if (this.videoRenderer) {
             this.debugLog("Found an old video renderer -> cleaning it up")
 
@@ -833,6 +841,10 @@ export class Stream implements Component {
             this.videoRenderer.cleanup()
             this.videoRenderer = null
         }
+    }
+    private async createVideoRenderer(): Promise<VideoCodecSupport | null> {
+        const generation = this.connectionGeneration
+        this.releaseVideoRenderer()
         if (!this.transport) {
             this.debugLog("Failed to setup video without transport")
             return null
@@ -917,8 +929,7 @@ export class Stream implements Component {
 
         return pipelineCodecSupport
     }
-    private async createAudioPlayer(): Promise<boolean> {
-        const generation = this.connectionGeneration
+    private releaseAudioPlayer() {
         if (this.audioPlayer) {
             this.debugLog("Found an old audio player -> cleaning it up")
 
@@ -926,6 +937,10 @@ export class Stream implements Component {
             this.audioPlayer.cleanup()
             this.audioPlayer = null
         }
+    }
+    private async createAudioPlayer(): Promise<boolean> {
+        const generation = this.connectionGeneration
+        this.releaseAudioPlayer()
         if (!this.transport) {
             this.debugLog("Failed to setup audio without transport")
             return false
@@ -1032,6 +1047,32 @@ export class Stream implements Component {
             this.ws.send(raw)
         }
     }
+    private disconnectIdle() {
+        if (this.stopping) return
+        this.idleDisconnected = true
+        this.stopping = true
+        this.autoReconnectEnabled = false
+        this.connectionGeneration += 1
+        this.reconnectCancellation += 1
+        this.clearControlReconnectTimer()
+        this.resetVideoReadyState()
+        this.wsSendBuffer.length = 0
+        this.input.detachTransport()
+        this.emitLifecycle({ phase: "idleDisconnected" })
+
+        // Release the peer, media and frozen desktop. Only an explicit reconnect
+        // may create another control socket after an idle disconnect.
+        const transport = this.transport
+        this.transport = null
+        this.stats.setTransport(null)
+        this.stats.setVideoPipeline("", null)
+        this.stats.setAudioPipeline("", null)
+        if (this.ws.readyState === WebSocket.OPEN) this.ws.close(4001, "idle-timeout")
+        void transport?.close().catch(() => this.debugLog("Error closing the idle transport"))
+        this.releaseVideoRenderer()
+        this.releaseAudioPlayer()
+    }
+
     private onWsClose() {
         this.debugLog(`Web Socket Closed`)
         if (this.stopping || this.restartingControlSocket) {
@@ -1121,7 +1162,7 @@ export class Stream implements Component {
     /// settings. Starts a fresh control socket (which restarts the stream on the host) and a
     /// fresh retry budget. Refused once the stream was stopped.
     reconnect(reason: string = "manual"): Promise<boolean> {
-        if (this.userStopped || (this.hostAppLaunchRejected && reason !== "manual")) {
+        if (this.userStopped || ((this.idleDisconnected || this.hostAppLaunchRejected) && reason !== "manual")) {
             return Promise.resolve(false)
         }
         if (this.manualReconnectInFlight) {
@@ -1134,6 +1175,7 @@ export class Stream implements Component {
             // A host-side termination stops automatic retries; an explicit reconnect may
             // start over. A user stop (stop()) is final and handled above.
             this.stopping = false
+            this.idleDisconnected = false
             this.hostAppLaunchRejected = false
             this.finishStartup("restarted")
             this.clearControlReconnectTimer()
@@ -1236,7 +1278,7 @@ export class Stream implements Component {
     /// the configured ceiling; saved settings are not touched. This is a stream restart,
     /// there is no live bitrate API.
     reconnectWithBitrate(kbps: number, reason: string = "quality"): Promise<boolean> {
-        if (!Number.isFinite(kbps)) {
+        if (this.idleDisconnected || !Number.isFinite(kbps)) {
             return Promise.resolve(false)
         }
         this.nextBitrate = null
