@@ -23,7 +23,10 @@ export function applyTheme(mode: ThemeMode): void {
     meta?.setAttribute("content", resolved === "light" ? "#f4f2ea" : "#0b0b0c")
 }
 
+let temporaryTheme: ThemeMode | undefined
+
 export function getStoredTheme(): ThemeMode {
+    if (temporaryTheme) return temporaryTheme
     try {
         const raw = localStorage.getItem("mlSettings")
         const parsed = raw ? JSON.parse(raw) : null
@@ -37,11 +40,14 @@ export function toggleStoredTheme(): ThemeMode {
     const next: ThemeMode = resolveTheme(getStoredTheme()) === "dark" ? "light" : "dark"
     try {
         const raw = localStorage.getItem("mlSettings")
-        const parsed = raw ? JSON.parse(raw) : {}
+        const parsed = raw == null ? {} : JSON.parse(raw)
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid settings")
         parsed.theme = next
         localStorage.setItem("mlSettings", JSON.stringify(parsed))
+        temporaryTheme = undefined
     } catch {
-        localStorage.setItem("mlSettings", JSON.stringify({ theme: next }))
+        // Leave the original data intact and keep toggling for this tab.
+        temporaryTheme = next
     }
     applyTheme(next)
     return next

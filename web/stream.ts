@@ -1,3 +1,4 @@
+import { parseStreamId } from "./navigation.js"
 import { applyTheme, getStoredTheme, watchSystemTheme } from "./theme.js"
 import "./polyfill/index.js"
 import { apiGetRole, getApi } from "./api.js"
@@ -27,16 +28,14 @@ async function startApp() {
     // Get Host and App via Query
     const queryParams = new URLSearchParams(location.search)
 
-    const hostIdStr = queryParams.get("hostId")
-    const appIdStr = queryParams.get("appId")
-    if (hostIdStr == null || appIdStr == null) {
+    const hostId = parseStreamId(queryParams.get("hostId"))
+    const appId = parseStreamId(queryParams.get("appId"))
+    if (hostId == null || appId == null) {
         await showMessage(I.stream.missingHostOrApp)
 
         window.close()
         return
     }
-    const hostId = Number.parseInt(hostIdStr)
-    const appId = Number.parseInt(appIdStr)
 
     // event propagation on overlays
     const sidebarRoot = getSidebarRoot()

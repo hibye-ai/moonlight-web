@@ -1,3 +1,4 @@
+import { isSettingsObject, mergeSettings } from "./settings_values.js"
 import { Settings, getLocalStreamSettings, setLocalStreamSettings } from "./component/settings_menu.js"
 import { StreamStatsData } from "./stream/stats.js"
 import { classifyQualitySample, isNetworkProfile, NetworkProfile, thresholdsFor } from "./desktop/quality.js"
@@ -22,6 +23,7 @@ type AdaptiveHostRecord = {
 
 type SettingsProfileStore = {
     version: number
+    unreadable?: boolean
     hosts: Record<string, Settings>
     apps: Record<string, Settings>
     adaptiveHosts: Record<string, AdaptiveHostRecord>
@@ -35,43 +37,31 @@ function emptyStore(): SettingsProfileStore {
 function loadStore(): SettingsProfileStore {
     try {
         const raw = localStorage.getItem(PROFILE_STORAGE_KEY)
-        if (!raw) return emptyStore()
+        if (raw == null) return emptyStore()
         const parsed = JSON.parse(raw)
+        if (!isSettingsObject(parsed)) throw new Error("Invalid profile store")
         const networkProfiles: Record<string, NetworkProfile> = {}
-        if (parsed?.networkProfiles && typeof parsed.networkProfiles === "object") {
+        if (isSettingsObject(parsed.networkProfiles)) {
             for (const [hostId, profile] of Object.entries(parsed.networkProfiles)) {
                 if (isNetworkProfile(profile)) networkProfiles[hostId] = profile
             }
         }
         return {
             version: PROFILE_VERSION,
-            hosts: parsed?.hosts && typeof parsed.hosts === "object" ? parsed.hosts : {},
-            apps: parsed?.apps && typeof parsed.apps === "object" ? parsed.apps : {},
-            adaptiveHosts: parsed?.adaptiveHosts && typeof parsed.adaptiveHosts === "object" ? parsed.adaptiveHosts : {},
+            hosts: isSettingsObject(parsed.hosts) ? parsed.hosts as Record<string, Settings> : {},
+            apps: isSettingsObject(parsed.apps) ? parsed.apps as Record<string, Settings> : {},
+            adaptiveHosts: isSettingsObject(parsed.adaptiveHosts) ? parsed.adaptiveHosts as Record<string, AdaptiveHostRecord> : {},
             networkProfiles,
         }
     } catch {
-        localStorage.removeItem(PROFILE_STORAGE_KEY)
-        return emptyStore()
+        // Never let a background recommendation overwrite unreadable preferences.
+        return { ...emptyStore(), unreadable: true }
     }
 }
 
 function saveStore(store: SettingsProfileStore) {
+    if (store.unreadable) throw new Error("Could not read the saved profiles")
     localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(store))
-}
-
-function deepMerge(target: any, source: any): any {
-    if (!source || typeof source !== "object") return target
-    for (const key in source) {
-        const sourceValue = source[key]
-        if (sourceValue && typeof sourceValue === "object" && !Array.isArray(sourceValue)) {
-            const targetValue = target[key]
-            target[key] = deepMerge(targetValue && typeof targetValue === "object" ? targetValue : {}, sourceValue)
-        } else if (sourceValue !== undefined) {
-            target[key] = sourceValue
-        }
-    }
-    return target
 }
 
 function cloneSettings(settings: Settings): Settings {
@@ -85,13 +75,12 @@ function appKey(hostId: number, appId: number): string {
 
 export function getScopedStreamSettings(defaultSettings: Settings, scope: SettingsProfileScope = {}): Settings {
     const settings = getLocalStreamSettings(defaultSettings)
+    if (scope.hostId == null) return settings
     const store = loadStore()
-    if (scope.hostId != null && store.hosts[String(scope.hostId)]) {
-        deepMerge(settings, store.hosts[String(scope.hostId)])
-    }
-    if (scope.hostId != null && scope.appId != null) {
+    mergeSettings(settings, store.hosts[String(scope.hostId)])
+    if (scope.appId != null) {
         const app = store.apps[appKey(scope.hostId, scope.appId)]
-        if (app) deepMerge(settings, app)
+        if (app) mergeSettings(settings, app)
     }
     return settings
 }
@@ -109,6 +98,10 @@ export function setScopedStreamSettings(settings: Settings, scope: SettingsProfi
         store.hosts[String(scope.hostId)] = cloneSettings(settings)
     }
     saveStore(store)
+}
+
+export function trySaveScopedStreamSettings(settings: Settings, scope: SettingsProfileScope = {}): boolean {
+    try { setScopedStreamSettings(settings, scope); return true } catch { return false }
 }
 
 export function getBrowserProfileBackup(): unknown {
@@ -145,7 +138,9 @@ function adaptiveKey(hostId: number, profile: NetworkProfile | null | undefined)
 }
 
 function isFresh(record: AdaptiveHostRecord | undefined): record is AdaptiveHostRecord {
-    return !!record && typeof record === "object" && Date.now() - record.updatedAt <= ADAPTIVE_RECORD_MAX_AGE_MS
+    return isSettingsObject(record) && Number.isFinite(record.updatedAt)
+        && record.updatedAt <= Date.now() && Date.now() - record.updatedAt <= ADAPTIVE_RECORD_MAX_AGE_MS
+        && Number.isFinite(record.scale) && record.scale > 0 && record.scale <= 1
 }
 
 function activeAdaptiveRecord(store: SettingsProfileStore, hostId: number, profile?: NetworkProfile | null): AdaptiveHostRecord {
@@ -171,10 +166,11 @@ export function applyAdaptiveBitrateRecommendation(settings: Settings, hostId: n
     if (!effective.adaptiveBitrate) return effective
 
     const store = loadStore()
+    if (store.unreadable) return effective
     const record = activeAdaptiveRecord(store, hostId, profile)
     if (profile) {
         // Persist the seeded per-profile record (and the v2 layout) right away.
-        saveStore(store)
+        try { saveStore(store) } catch { /* Recommendation remains usable without persistence. */ }
     }
     const configured = Math.max(1, effective.bitrate)
     const recommended = Math.max(Math.min(configured, 1500), Math.floor((configured * record.scale) / 500) * 500)
@@ -230,6 +226,7 @@ export class AdaptiveBitrateAdvisor {
         const good = quality === "good"
 
         const store = loadStore()
+        if (store.unreadable) return
         const record = activeAdaptiveRecord(store, this.hostId, this.profile)
         if (bad) {
             record.scale = Math.max(0.35, record.scale * (severe ? 0.65 : 0.82))
@@ -244,6 +241,6 @@ export class AdaptiveBitrateAdvisor {
             record.goodSamples = 0
         }
         record.updatedAt = Date.now()
-        saveStore(store)
+        try { saveStore(store) } catch { /* Optional learned recommendation; never interrupt playback. */ }
     }
 }

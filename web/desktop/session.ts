@@ -1,6 +1,6 @@
 import { liveMetrics } from "./live_metrics.js"
 import { Stream, InfoEvent } from "../stream/index.js"
-import { getCurrentLanguage } from "../i18n.js"
+import { getCurrentLanguage, getTranslations } from "../i18n.js"
 import { showModal } from "../component/modal/index.js"
 import { AdaptiveBitrateAdvisor, getNetworkProfile, setNetworkProfile } from "../settings_profiles.js"
 import { AudioRecovery, AudioPreset, AudioOutputDevice, collectAudioOutputs, observeAudioOutput, policyFromPreset, presetFromPolicy, supportsOutputSelection, listOutputDevices, setOutputDevice } from "./audio_output.js"
@@ -154,7 +154,7 @@ export class DesktopSession {
         if (this.disposed) return
         this.releaseAll("gesture")
         this.prefs.inputMode = mode
-        saveDesktopInputPrefs(this.prefs)
+        if (!saveDesktopInputPrefs(this.prefs)) this.notifyStorageFailure()
         this.bus.record("input.mode", { mode })
         for (const listener of this.modeListeners) listener(mode)
         this.render()
@@ -196,7 +196,7 @@ export class DesktopSession {
         const result = await showModal(new ShortcutEditorModal(this.strings, this.prefs.bindings, defaultShortcutBindings))
         if (!result || this.disposed) return
         this.prefs.bindings = result
-        saveDesktopInputPrefs(this.prefs)
+        if (!saveDesktopInputPrefs(this.prefs)) this.notifyStorageFailure()
     }
     private releaseAll(trigger: string) {
         this.options.stream.releaseInput(trigger)
@@ -227,9 +227,17 @@ export class DesktopSession {
         if (result !== "done") this.audioMessage = this.strings.audio.outputFailed
         this.render()
     }
+    private notifyStorageFailure() {
+        this.options.notify?.(getTranslations(getCurrentLanguage()).index.saveSettingsFailed, "error")
+    }
+
     private setProfile(profile: NetworkProfile | null) {
         this.profile = profile
-        setNetworkProfile(this.options.hostId, profile)
+        try {
+            setNetworkProfile(this.options.hostId, profile)
+        } catch {
+            this.notifyStorageFailure()
+        }
         this.quality.setProfile(profile)
         this.advisor = this.options.adaptiveBitrateEnabled ? new AdaptiveBitrateAdvisor(this.options.hostId, profile) : null
         this.bus.record("quality.profile", { profile: profile ?? "default" })

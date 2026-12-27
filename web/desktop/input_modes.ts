@@ -175,10 +175,10 @@ function normalizeBindings(entries: unknown): ShortcutBinding[] {
     return result
 }
 
-export function loadDesktopInputPrefs(storage: Pick<Storage, "getItem"> = localStorage): DesktopInputPrefs {
+export function loadDesktopInputPrefs(storage?: Pick<Storage, "getItem">): DesktopInputPrefs {
     let parsed: any = null
     try {
-        const raw = storage.getItem(DESKTOP_INPUT_PREFS_KEY)
+        const raw = (storage ?? localStorage).getItem(DESKTOP_INPUT_PREFS_KEY)
         parsed = raw ? JSON.parse(raw) : null
     } catch {
         parsed = null
@@ -189,12 +189,18 @@ export function loadDesktopInputPrefs(storage: Pick<Storage, "getItem"> = localS
     }
 }
 
-export function saveDesktopInputPrefs(prefs: { inputMode: unknown, bindings: unknown }, storage: Pick<Storage, "setItem"> = localStorage) {
+export function saveDesktopInputPrefs(prefs: { inputMode: unknown, bindings: unknown }, storage?: Pick<Storage, "setItem">) {
     const normalized: DesktopInputPrefs = {
         inputMode: prefs.inputMode === "text" ? "text" : "game",
         bindings: normalizeBindings(prefs.bindings),
     }
-    storage.setItem(DESKTOP_INPUT_PREFS_KEY, JSON.stringify({ version: DESKTOP_INPUT_PREFS_VERSION, ...normalized }))
+    try {
+        const target = storage ?? localStorage
+        target.setItem(DESKTOP_INPUT_PREFS_KEY, JSON.stringify({ version: DESKTOP_INPUT_PREFS_VERSION, ...normalized }))
+        return true
+    } catch {
+        return false
+    }
 }
 
 // -- Key routing

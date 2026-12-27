@@ -1,3 +1,4 @@
+import { mergeSettings } from "../settings_values.js"
 import { ControllerConfig } from "../stream/gamepad.js";
 import { MouseMode, MouseScrollMode, TouchMode } from "../stream/input.js";
 import { PageStyle } from "../styles/index.js";
@@ -64,51 +65,15 @@ function deepClone<T>(value: T): T {
         return JSON.parse(JSON.stringify(value))
     }
 }
-function deepMerge(target: any, source: any) {
-    for (const key in source) {
-        const sourceVal = source[key]
-        const targetVal = target[key]
-
-        if (
-            sourceVal &&
-            typeof sourceVal === "object" &&
-            !Array.isArray(sourceVal)
-        ) {
-            target[key] = deepMerge(
-                targetVal && typeof targetVal === "object" ? targetVal : {},
-                sourceVal
-            )
-        } else if (sourceVal !== undefined) {
-            target[key] = sourceVal
-        }
-    }
-    return target
-}
 
 export function getLocalStreamSettings(defaultSettings: Settings) {
-    // Start with FULL global defaults
-    let settings = globalDefaultSettings()
-
-    // Fill/override with role defaults (even if partial)
-    settings = deepMerge(settings, defaultSettings)
-
+    const settings = mergeSettings(globalDefaultSettings(), defaultSettings)
     try {
         const json = localStorage.getItem("mlSettings")
-        if (json) {
-            const loaded = JSON.parse(json)
-
-            // Finally override with user settings
-            settings = deepMerge(settings, loaded)
-        }
-    } catch (e) {
-        localStorage.removeItem("mlSettings")
+        if (json) mergeSettings(settings, JSON.parse(json))
+    } catch {
+        // Keep role defaults if the saved data is unreadable.
     }
-
-    // Migration
-    if (settings?.pageStyle === "old") {
-        settings.pageStyle = "moonlight"
-    }
-
     return settings
 }
 export function setLocalStreamSettings(settings?: Settings) {
@@ -210,6 +175,7 @@ export class StreamSettingsComponent implements Component {
         const defaultSettings_ = globalDefaultSettings()
 
         makeSettingsValid(permissions, defaultSettings_)
+        if (settings) settings = mergeSettings(globalDefaultSettings(), settings)
         makeSettingsValid(permissions, settings)
 
         this.permissions = permissions
@@ -264,7 +230,7 @@ export class StreamSettingsComponent implements Component {
         this.fps = new InputComponent("fps", "number", i.fps, {
             defaultValue: defaultSettings_.fps.toString(),
             value: settings?.fps?.toString(),
-            step: "100"
+            step: "1"
         })
         this.fps.addChangeListener(this.onSettingsChange.bind(this))
         this.fps.mount(this.divElement)
@@ -679,9 +645,10 @@ export class StreamSettingsComponent implements Component {
 
         settings.useSelectElementPolyfill = this.useSelectElementPolyfill.isChecked()
 
-        makeSettingsValid(this.permissions, settings)
+        const validated = mergeSettings(globalDefaultSettings(), settings)
+        makeSettingsValid(this.permissions, validated)
 
-        return settings
+        return validated
     }
 
     mountBefore(parent: HTMLElement, before: HTMLElement): void {

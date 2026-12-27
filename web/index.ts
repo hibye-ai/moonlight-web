@@ -1,3 +1,4 @@
+import { AppState, isAppState, rememberNavigation, restoreNavigation } from "./navigation.js"
 import "./polyfill/index.js"
 import { Api, getApi, apiPostHost, FetchError, apiLogout, apiGetUser, tryLogin, apiGetHost, apiGetRole, apiPatchRole } from "./api.js";
 import { AddHostModal } from "./component/host/add_modal.js";
@@ -11,7 +12,7 @@ import { Game } from "./component/game/index.js";
 import { Host } from "./component/host/index.js";
 import { App, DetailedRole, DetailedUser } from "./api_bindings.js";
 import { getLocalStreamSettings, globalDefaultSettings, StreamSettingsComponent } from "./component/settings_menu.js";
-import { getScopedStreamSettings, setScopedStreamSettings, SettingsProfileScope } from "./settings_profiles.js";
+import { getScopedStreamSettings, trySaveScopedStreamSettings, SettingsProfileScope } from "./settings_profiles.js";
 import { adoptRoleDefaultLanguage, getCurrentLanguage, getTranslations } from "./i18n.js";
 import { setTouchContextMenuEnabled } from "./polyfill/ios_right_click.js";
 import { buildUrl } from "./config_.js";
@@ -38,19 +39,14 @@ async function startApp() {
         return;
     }
 
-    let lastAppState: AppState | null = null
-    if (sessionStorage) {
-        const lastStateText = sessionStorage.getItem("mlState")
-        if (lastStateText) {
-            lastAppState = JSON.parse(lastStateText)
-        }
-    }
+    const current = isAppState(history.state) ? history.state : null
+    const lastAppState = current ?? restoreNavigation("mlState", isAppState)
 
     const app = new MainApp(api, bootstrapRole.role)
     app.mount(rootElement)
 
     window.addEventListener("popstate", event => {
-        if (event.state) {
+        if (isAppState(event.state)) {
             app.setAppState(event.state, false)
         }
     })
@@ -58,23 +54,16 @@ async function startApp() {
     app.forceFetch()
 
     if (lastAppState) {
-        app.setAppState(lastAppState)
+        app.setAppState(lastAppState, !current)
     }
 }
 
 startApp()
 
-type DisplayStates = "hosts" | "games" | "settings"
+type DisplayStates = AppState["display"]
 
-type AppState = { display: DisplayStates, hostId?: number, appId?: number, appTitle?: string }
 function setAppState(state: AppState, pushHistory: boolean) {
-    if (pushHistory) {
-        history.pushState(state, "")
-    }
-
-    if (sessionStorage) {
-        sessionStorage.setItem("mlState", JSON.stringify(state))
-    }
+    rememberNavigation("mlState", state, pushHistory)
 }
 function backAppState() {
     history.back()
@@ -175,7 +164,7 @@ class MainApp implements Component {
         )
         this.settings.addChangeListener(this.onSettingsChange.bind(this))
 
-        this.setCurrentDisplay("hosts")
+        this.setCurrentDisplay("hosts", null, false)
 
         // Context Menu
         document.body.addEventListener("contextmenu", this.onContextMenu.bind(this), { passive: false })
@@ -294,9 +283,12 @@ class MainApp implements Component {
         const newSettings = this.settings.getStreamSettings()
 
         // Store settings in the active global / host / app profile.
-        setScopedStreamSettings(newSettings, this.settingsScope)
+        if (!trySaveScopedStreamSettings(newSettings, this.settingsScope)) {
+            showNotification(I.index.saveSettingsFailed, "error")
+            return
+        }
 
-        if (previousLanguage !== newSettings.language) {
+        if (this.settingsScope.hostId == null && previousLanguage !== newSettings.language) {
             window.location.reload()
         }
     }
@@ -465,8 +457,8 @@ class MainApp implements Component {
         if (this.currentDisplay == "games"
             && this.gameList
             && !this.hostList.getHost(this.gameList.getHostId())) {
-            // The newly fetched list doesn't contain the hosts game view we're in -> go to hosts
-            this.setCurrentDisplay("hosts")
+            // Replace a stale game entry so Back does not reopen it.
+            this.setCurrentDisplay("hosts", null, false)
         }
 
         await Promise.all([

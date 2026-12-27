@@ -51,9 +51,8 @@ export function normalizeLanguage(language: unknown): Language {
         return "ko-KR"
     }
 
-    const alias = ALIASES[language]
-    if (alias) {
-        return alias
+    if (Object.prototype.hasOwnProperty.call(ALIASES, language)) {
+        return ALIASES[language]
     }
 
     // Accept any regional variant of a supported base language, e.g. "fr-CA" or "zh-TW".
@@ -66,13 +65,14 @@ export function normalizeLanguage(language: unknown): Language {
         "fr": "fr-FR",
     }
 
-    return byBase[base] ?? "ko-KR"
+    return Object.prototype.hasOwnProperty.call(byBase, base) ? byBase[base] : "ko-KR"
 }
 
 function getStoredSettings(): Record<string, unknown> | null {
     try {
         const raw = localStorage.getItem("mlSettings")
-        return raw ? JSON.parse(raw) : null
+        const value = raw == null ? {} : JSON.parse(raw)
+        return value && typeof value === "object" && !Array.isArray(value) ? value : null
     } catch {
         return null
     }
@@ -87,7 +87,8 @@ export function hasStoredLanguage(): boolean {
 }
 
 export function adoptRoleDefaultLanguage(_roleDefaultSettings: { language?: unknown } | null | undefined): boolean {
-    if (hasStoredLanguage()) {
+    const settings = getStoredSettings()
+    if (!settings || settings.language != null) {
         return false
     }
 
@@ -95,13 +96,11 @@ export function adoptRoleDefaultLanguage(_roleDefaultSettings: { language?: unkn
     // users can still select another language in Settings afterwards.
     const preferredLanguage: Language = "ko-KR"
     try {
-        const settings = getStoredSettings() ?? {}
         settings.language = preferredLanguage
         localStorage.setItem("mlSettings", JSON.stringify(settings))
         return true
     } catch {
-        localStorage.setItem("mlSettings", JSON.stringify({ language: preferredLanguage }))
-        return true
+        return false
     }
 }
 

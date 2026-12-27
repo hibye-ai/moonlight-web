@@ -1,3 +1,4 @@
+import { AdminState as AppState, isAdminState, rememberNavigation, restoreNavigation } from "./navigation.js"
 import { applyTheme, getStoredTheme, watchSystemTheme } from "./theme.js";
 import { AppShell } from "./component/shell.js";
 import "./polyfill/index.js"
@@ -49,26 +50,15 @@ async function startApp() {
     app.forceFetch()
 
     // -- App states
-    let lastAppState: AppState | null = null
-    if (sessionStorage) {
-        const lastStateText = sessionStorage.getItem("mlAdminState")
-        if (lastStateText) {
-            lastAppState = JSON.parse(lastStateText)
-        }
-    }
+    const lastAppState = isAdminState(history.state) ? history.state : restoreNavigation("mlAdminState", isAdminState)
 
     window.addEventListener("popstate", event => {
-        if (event.state) {
+        if (isAdminState(event.state)) {
             app.setAppState(event.state, false)
         }
     })
 
-    if (lastAppState) {
-        app.setAppState(lastAppState)
-    } else {
-        // set default state
-        app.setAppState({ tab: "users", user_id: null })
-    }
+    app.setAppState(lastAppState ?? { tab: "users", user_id: null }, false)
 }
 
 async function checkPermissions(api: Api): Promise<DetailedUser | null> {
@@ -83,18 +73,8 @@ async function checkPermissions(api: Api): Promise<DetailedUser | null> {
     return user
 }
 
-type AppState = { tab: "users", user_id: number | null } |
-{ tab: "roles", role_id: number | null } |
-{ tab: "sessions" } |
-{ tab: "backup" }
 function pushAppState(state: AppState, pushHistory: boolean) {
-    if (pushHistory) {
-        history.pushState(state, "")
-    }
-
-    if (sessionStorage) {
-        sessionStorage.setItem("mlAdminState", JSON.stringify(state))
-    }
+    rememberNavigation("mlAdminState", state, pushHistory)
 }
 function backAppState() {
     history.back()
