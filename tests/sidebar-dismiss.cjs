@@ -20,7 +20,8 @@ const dist = process.argv[2] || 'dist'
             await page.goto('https://test.invalid/stream.html')
             await page.evaluate(async () => {
                 window.menu = await import('/component/sidebar/index.js')
-                menu.setSidebar({mount(el) { el.innerHTML = '<button id="inside">Settings</button>' }})
+                window.restored = 0
+                menu.setSidebar({restoreInputFocus(){ restored++ }, mount(el) { el.innerHTML = '<button id="inside">Settings</button>' }})
                 window.inputs = []
                 for (const type of ['mousedown','mouseup','touchstart','touchend']) {
                     document.addEventListener(type, () => inputs.push(type))
@@ -29,22 +30,42 @@ const dist = process.argv[2] || 'dist'
             const activate = selector => touch ? page.tap(selector) : page.click(selector)
             const outside = () => touch ? page.touchscreen.tap(12,12) : page.mouse.click(12,12)
             const open = () => page.evaluate(() => menu.isSidebarExtended())
+            const verify = async expanded => {
+                assert.equal(await open(), expanded)
+                assert.equal(await page.getAttribute('#sidebar-button','aria-expanded'),String(expanded))
+                assert.equal(await page.getAttribute('#sidebar-button','aria-controls'),'sidebar-parent')
+                assert.ok(await page.getAttribute('#sidebar-button','aria-label'))
+                assert.equal(await page.locator('#sidebar-parent').evaluate(el=>el.inert),!expanded)
+            }
+            await verify(false)
+            await page.evaluate(()=>document.getElementById('inside').focus())
+            assert.notEqual(await page.evaluate(()=>document.activeElement.id),'inside')
+            await page.focus('#sidebar-button')
+            await page.keyboard.press('Enter')
+            await verify(true)
+            await page.keyboard.press('Tab')
+            assert.equal(await page.evaluate(()=>document.activeElement.id),'inside')
+            await page.keyboard.press('Shift+Tab')
+            await page.keyboard.press('Space')
+            await verify(false)
+            assert.equal(await page.evaluate(()=>restored),0)
             for (const edge of ['left','right','up','down']) {
                 await page.evaluate(edge => { menu.setSidebarStyle({edge}); inputs.length = 0 }, edge)
                 await activate('#sidebar-button')
-                assert.equal(await open(), true)
+                await verify(true)
                 await activate('#inside')
-                assert.equal(await open(), true)
+                await verify(true)
                 await outside()
-                assert.equal(await open(), false)
+                await verify(false)
                 await activate('#sidebar-button')
                 await activate('#sidebar-button')
-                assert.equal(await open(), false)
+                await verify(false)
                 assert.deepEqual(await page.evaluate(() => inputs), [])
                 await outside()
-                assert.equal(await open(), false)
+                await verify(false)
                 assert.ok(await page.evaluate(() => inputs.length >= 2))
             }
+            assert.equal(await page.evaluate(()=>restored),8)
             await page.close()
         }
         console.log('Sidebar dismissal passed for mouse and touch on all four edges')

@@ -2480,8 +2480,8 @@ canvas.video-stream {
     translate: 200vw 200vh;
 }
 
-/* Inside the scrollable control panel the off-screen trick would create scrollbars */
-.sidebar-stream .hiddeninput {
+/* The IME field must not move the viewport when it receives focus. */
+textarea.hiddeninput {
     top: 0;
     left: 0;
     width: 1px;

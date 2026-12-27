@@ -1,9 +1,11 @@
+import { getCurrentLanguage, getTranslations } from "../../i18n.js"
 import { Component } from "../index.js"
 import { showNotification } from "../notification.js"
 
 export interface Sidebar extends Component {
     extended(): void
     unextend(): void
+    restoreInputFocus?(): void
 }
 
 let sidebarExtended = false
@@ -11,11 +13,18 @@ const sidebarRoot = document.getElementById("sidebar-root")
 const sidebarParent = document.getElementById("sidebar-parent")
 const sidebarButton = document.getElementById("sidebar-button")
 
-sidebarButton?.addEventListener("click", toggleSidebar)
+sidebarButton?.addEventListener("click", event => {
+    toggleSidebar()
+    // Keyboard activation keeps focus on the arrow. A pointer returns to the stream.
+    if (!sidebarExtended && event.detail > 0) sidebarComponent?.restoreInputFocus?.()
+})
 
 // Keep the backdrop through mouseup/touchend so dismissal never clicks the remote PC.
 sidebarRoot?.addEventListener("click", event => {
-    if (event.target === sidebarRoot) setSidebarExtended(false)
+    if (event.target === sidebarRoot && sidebarExtended) {
+        setSidebarExtended(false)
+        sidebarComponent?.restoreInputFocus?.()
+    }
 })
 for (const type of ["mousedown", "mouseup", "touchstart", "touchmove", "touchend", "touchcancel"]) {
     sidebarRoot?.addEventListener(type, event => event.stopPropagation())
@@ -41,6 +50,8 @@ export function toggleSidebar() {
     setSidebarExtended(!isSidebarExtended())
 }
 export function setSidebarExtended(extended: boolean) {
+    sidebarButton?.setAttribute("aria-expanded", String(extended))
+    if (sidebarParent) sidebarParent.inert = !extended
     if (extended == sidebarExtended) {
         return
     }
@@ -70,6 +81,8 @@ export function setSidebar(sidebar: Sidebar | null) {
         sidebarRoot.style.visibility = "hidden"
     }
     if (sidebar) {
+        sidebarButton?.setAttribute("aria-label", getTranslations(getCurrentLanguage()).ui.streamControls)
+        sidebarButton?.setAttribute("aria-controls", "sidebar-parent")
         // mount
         sidebarComponent = sidebar
         sidebar?.mount(sidebarParent)
@@ -85,4 +98,5 @@ export function getSidebarRoot(): HTMLElement | null {
 setSidebarStyle({
     edge: "left"
 })
+setSidebarExtended(false)
 setSidebar(null)

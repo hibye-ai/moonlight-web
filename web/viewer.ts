@@ -142,6 +142,11 @@ export class ViewerApp implements Component {
         this.addListeners(document)
         this.addListeners(document.getElementById("input") as HTMLDivElement)
         const composition = this.sidebar.getScreenKeyboard().getHiddenElement()
+        // Keep IME and direct paste available while the control panel is inert or unmounted.
+        composition.tabIndex = -1
+        this.div.appendChild(composition)
+        stopPropagationOn(composition)
+        this.listen(composition, "paste", this.onPaste.bind(this) as EventListener)
         this.listen(composition, "keydown", this.onKeyDown.bind(this) as EventListener)
         this.listen(composition, "keyup", this.onKeyUp.bind(this) as EventListener)
 
@@ -207,7 +212,7 @@ export class ViewerApp implements Component {
         }
     }
 
-    private focusInput() {
+    focusInput() {
         if (this.desktop?.getInputMode() === "text") {
             this.sidebar.setDocumentMode(true)
             return
@@ -780,6 +785,7 @@ export class ViewerApp implements Component {
 
     mount(parent: HTMLElement): void {
         parent.appendChild(this.div)
+        if (this.desktop.getInputMode() === "text") this.sidebar.setDocumentMode(true)
     }
     unmount(parent: HTMLElement): void {
         this.dispose()
@@ -867,6 +873,10 @@ class ViewerSidebar implements Component, Sidebar {
     attachDesktop(session: DesktopSession) {
         this.statusSlot.appendChild(session.getStatusPanelElement())
         this.controls.appendChild(session.getInputControlsElement())
+    }
+    restoreInputFocus() {
+        document.getElementById("input")?.focus({ preventScroll: true })
+        this.app.focusInput()
     }
     setDocumentMode(enabled: boolean) { this.screenKeyboard.setDocumentMode(enabled) }
     dispose() { this.screenKeyboard.dispose() }
@@ -1033,7 +1043,6 @@ class ViewerSidebar implements Component, Sidebar {
         this.screenKeyboard.addTextListener(this.onText.bind(this))
         this.screenKeyboard.addKeyboardModeWillChangeListener(this.app.onScreenKeyboardModeWillChange.bind(this.app))
         this.screenKeyboard.addKeyboardModeListener(this.onKeyboardModeChange.bind(this))
-        this.div.appendChild(this.screenKeyboard.getHiddenElement())
 
 
         // Fullscreen
