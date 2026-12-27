@@ -561,13 +561,9 @@ export class Stream implements Component {
         const rtt = this.transport.getChannel(TransportChannelId.RTT)
         if (rtt.type == "data") {
             rtt.addReceiveListener((data) => {
+                if (!data.byteLength) return
                 this.hostSignals += 1
-                const buffer = new ByteBuffer(data.byteLength)
-                buffer.putU8Array(new Uint8Array(data))
-                buffer.flip()
-
-                const ty = buffer.getU8()
-                if (ty == 0) {
+                if (new Uint8Array(data, 0, 1)[0] === 0) {
                     rtt.send(data)
                 }
             })
@@ -602,7 +598,7 @@ export class Stream implements Component {
             return
         }
 
-        const text = new TextDecoder().decode(buffer.slice(2, 2 + textLength))
+        const text = new TextDecoder().decode(buffer.subarray(2, 2 + textLength))
         this.debugLog(`[GENERAL] Parsed message: ${text}`)
         try {
             const message: GeneralServerMessage = JSON.parse(text)

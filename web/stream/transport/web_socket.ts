@@ -135,8 +135,12 @@ class WebSocketDataTransportChannel implements DataTransportChannel {
         }
     }
 
+    sendBorrowed(message: ArrayBuffer): void {
+        this.send(message)
+    }
+
     send(message: ArrayBuffer): void {
-        if (!this.canSend) return
+        if (!this.canSend || this.ws.readyState !== WebSocket.OPEN) return
         this.buffer.reset()
 
         this.buffer.putU8(this.id)
@@ -144,7 +148,8 @@ class WebSocketDataTransportChannel implements DataTransportChannel {
 
         this.buffer.flip()
 
-        this.ws.send(this.buffer.getRemainingBuffer())
+        // WebSocket.send snapshots the view synchronously, even when transmission is queued.
+        this.ws.send(this.buffer.remainingView())
     }
 
     estimatedBufferedBytes(): number | null {

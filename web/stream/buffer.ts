@@ -26,98 +26,41 @@ export class ByteBuffer {
         this.view = new DataView(this.buffer.buffer, this.buffer.byteOffset, this.buffer.byteLength)
     }
 
-    private bytesUsed(amount: number, reading: boolean) {
-        this.position += amount
-        if (reading && this.position > this.limit) {
-            throw "failed to read over the limit"
+    private readOffset(length: number): number {
+        const offset = this.position
+        if (!Number.isSafeInteger(length) || length < 0 || length > this.limit - offset) {
+            throw new RangeError("failed to read over the limit")
         }
+        this.position += length
+        return offset
     }
+
     private reserve(length: number, index?: number): number {
-        let position = this.position
-        if (index != null) {
-            position = index
+        const position = index ?? this.position
+        const end = position + length
+        if (end > this.buffer.length || (index != null && (!Number.isSafeInteger(index) || index < 0))) {
+            throw new RangeError("failed to write over the capacity")
         }
-
-        const maxPosition = position + length
-        if (maxPosition > this.buffer.length) {
-            throw "failed to write over the capacity"
-        }
-
-        if (maxPosition > this.limit) {
-            this.limit = maxPosition
-        }
-
-        if (index == null) {
-            this.bytesUsed(length, false)
-        }
+        if (end > this.limit) this.limit = end
+        if (index == null) this.position = end
         return position
     }
 
     putU8Array(data: Uint8Array, index?: number) {
-        let position = this.position
-        if (index) {
-            position = index
-        }
-
-        const maxPosition = position + data.length
-        if (maxPosition > this.buffer.length) {
-            throw "failed to write over the capacity"
-        }
-
-        if (maxPosition > this.limit) {
-            this.limit = maxPosition
-        }
-
-        this.buffer.set(data, position)
-
-        if (index == null) {
-            this.bytesUsed(data.length, false)
-        }
+        this.buffer.set(data, this.reserve(data.byteLength, index))
     }
     putU16Array(data: Uint16Array, index?: number) {
-        let position = index ?? this.position
-
-        const maxPosition = position + data.length * 2
-        if (maxPosition > this.buffer.length) {
-            throw "failed to write over the capacity"
-        }
-
+        const offset = this.reserve(data.byteLength, index)
         for (let i = 0; i < data.length; i++) {
-            const view = new DataView(this.buffer.buffer, position + i * 2, 2)
-            view.setUint16(0, data[i], this.littleEndian)
-        }
-
-        if (maxPosition > this.limit) {
-            this.limit = maxPosition
-        }
-
-        if (index == null) {
-            this.bytesUsed(data.length * 2, false)
+            this.view.setUint16(offset + i * 2, data[i], this.littleEndian)
         }
     }
-
     putU32Array(data: Uint32Array, index?: number) {
-        let position = index ?? this.position
-
-        const maxPosition = position + data.length * 4
-        if (maxPosition > this.buffer.length) {
-            throw "failed to write over the capacity"
-        }
-
+        const offset = this.reserve(data.byteLength, index)
         for (let i = 0; i < data.length; i++) {
-            const view = new DataView(this.buffer.buffer, position + i * 4, 4)
-            view.setUint32(0, data[i], this.littleEndian)
-        }
-
-        if (maxPosition > this.limit) {
-            this.limit = maxPosition
-        }
-
-        if (index == null) {
-            this.bytesUsed(data.length * 4, false)
+            this.view.setUint32(offset + i * 4, data[i], this.littleEndian)
         }
     }
-
 
     putU8(data: number, index?: number) {
         const offset = this.reserve(1, index)
@@ -147,7 +90,7 @@ export class ByteBuffer {
     }
     putI32(data: number, index?: number) {
         const offset = this.reserve(4, index)
-        this.view.setInt32(offset, data)
+        this.view.setInt32(offset, data, this.littleEndian)
     }
 
     putU64(data: number, index?: number) {
@@ -170,51 +113,38 @@ export class ByteBuffer {
         const encoder = new TextEncoder()
         const result = encoder.encodeInto(text, this.buffer.subarray(this.position))
 
-        this.bytesUsed(result.written, false)
-        if (result.read != text.length) {
-            throw "failed to put utf8 text"
-        }
+        if (result.read !== text.length) throw new RangeError("failed to put utf8 text")
+        this.reserve(result.written)
     }
 
     putF32(data: number) {
-        const view = this.view
-        view.setFloat32(this.position, data, this.littleEndian)
-        this.bytesUsed(4, false)
+        this.view.setFloat32(this.reserve(4), data, this.littleEndian)
     }
 
     get(buffer: Uint8Array, offset: number, length: number) {
-        buffer.set(this.buffer.subarray(this.position, this.position + length), offset)
-        this.bytesUsed(length, true)
+        if (!Number.isSafeInteger(offset) || offset < 0 || length > buffer.length - offset) {
+            throw new RangeError("destination out of bounds")
+        }
+        const start = this.readOffset(length)
+        buffer.set(this.buffer.subarray(start, start + length), offset)
     }
 
     getU8(): number {
-        const view = this.view
-        const byte = view.getUint8(this.position)
-        this.bytesUsed(1, true)
-        return byte
+        return this.view.getUint8(this.readOffset(1))
     }
     getU16(): number {
-        const view = this.view
-        const byte = view.getUint16(this.position)
-        this.bytesUsed(2, true)
-        return byte
+        return this.view.getUint16(this.readOffset(2), this.littleEndian)
     }
     getU32(): number {
-        const view = this.view
-        const byte = view.getUint32(this.position)
-        this.bytesUsed(4, true)
-        return byte
+        return this.view.getUint32(this.readOffset(4), this.littleEndian)
     }
     getBool(): boolean {
         return this.getU8() != 0
     }
 
     getUtf8Raw(length: number): string {
-        const buffer = new Uint8Array(length)
-        this.get(buffer, 0, length)
-
-        const decoder = new TextDecoder()
-        return decoder.decode(buffer)
+        const start = this.readOffset(length)
+        return new TextDecoder().decode(this.buffer.subarray(start, start + length))
     }
 
     reset() {
@@ -230,6 +160,11 @@ export class ByteBuffer {
     }
     getPosition() {
         return this.position
+    }
+
+    /** Borrow only for a synchronous consumer which copies the bytes before returning. */
+    remainingView(): Uint8Array {
+        return this.buffer.subarray(this.position, this.limit)
     }
 
     getRemainingBuffer(): Uint8Array {

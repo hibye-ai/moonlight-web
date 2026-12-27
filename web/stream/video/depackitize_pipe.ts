@@ -1,11 +1,8 @@
-import { ByteBuffer } from "../buffer.js";
 import { Logger } from "../log.js";
 import { Pipe, PipeInfo } from "../pipeline/index.js";
 import { addPipePassthrough, DataPipe } from "../pipeline/pipes.js";
 import { allVideoCodecs } from "../video.js";
 import { DataVideoRenderer, VideoRendererSetup } from "./index.js";
-
-const U32_RANGE = 2 ** 32
 
 export class DepacketizeVideoPipe implements DataPipe {
 
@@ -34,8 +31,6 @@ export class DepacketizeVideoPipe implements DataPipe {
     private lastRawTimestampMicroseconds: number | null = null
     private timestampMicroseconds = 0
 
-    private buffer = new ByteBuffer(5)
-
     constructor(base: DataVideoRenderer, logger?: Logger) {
         this.implementationName = `depacketize_video -> ${base.implementationName}`
         this.base = base
@@ -44,16 +39,11 @@ export class DepacketizeVideoPipe implements DataPipe {
     }
 
     submitPacket(buffer: ArrayBuffer) {
-        const array = new Uint8Array(buffer)
-
-        this.buffer.reset()
-
-        this.buffer.putU8Array(array.slice(0, 5))
-
-        this.buffer.flip()
-
-        const frameType = this.buffer.getU8()
-        const rawTimestampMicroseconds = this.buffer.getU32()
+        // A partial header must not advance the clock or emit a corrupt frame.
+        if (buffer.byteLength < 5) return
+        const header = new DataView(buffer, 0, 5)
+        const frameType = header.getUint8(0)
+        const rawTimestampMicroseconds = header.getUint32(1)
 
         // Unsigned modulo 2^32 delta: a wrap of the wire counter yields a small
         // positive step instead of a negative one.
@@ -70,12 +60,10 @@ export class DepacketizeVideoPipe implements DataPipe {
 
         this.base.submitDecodeUnit({
             type: frameType == 0 ? "delta" : "key",
-            data: array.slice(5).buffer,
+            data: buffer.slice(5),
             durationMicroseconds,
             timestampMicroseconds: this.timestampMicroseconds,
         })
-
-        addPipePassthrough(this)
     }
 
     setup(setup: VideoRendererSetup) {
