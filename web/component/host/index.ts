@@ -27,7 +27,7 @@ export class Host implements Component {
     private ownerElement: HTMLSpanElement = document.createElement("span")
     private moreButton: HTMLButtonElement
 
-    constructor(api: Api, hostId: number, host: UndetailedHost | DetailedHost | null) {
+    constructor(api: Api, hostId: number, host: UndetailedHost | DetailedHost | null, user: DetailedUser | null = null) {
         this.api = api
 
         this.hostId = hostId
@@ -65,7 +65,7 @@ export class Host implements Component {
         this.divElement.appendChild(this.cardElement)
 
         this.cardElement.addEventListener("keydown", event => {
-            if (event.key == "Enter" || event.key == " ") {
+            if (event.target === this.cardElement && (event.key == "Enter" || event.key == " ")) {
                 event.preventDefault()
                 this.cardElement.click()
             }
@@ -76,9 +76,7 @@ export class Host implements Component {
 
         // Update cache
         if (host != null) {
-            this.updateCache(host, null)
-
-            apiGetUser(api).then((user) => this.userCache = user)
+            this.updateCache(host, user)
         } else {
             this.forceFetch()
         }

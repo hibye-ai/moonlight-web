@@ -43,10 +43,21 @@ export class Game implements Component {
     private hostId: number
     private appId: number
 
-    private mounted: number = 0
+    private static readonly pendingPosters = new WeakMap<Element, Game>()
+    private static readonly observer = typeof IntersectionObserver === "function" ? new IntersectionObserver(entries => {
+        for (const entry of entries) {
+            if (!entry.isIntersecting) continue
+            const game = Game.pendingPosters.get(entry.target)
+            if (game) {
+                game.stopObserving()
+                void game.showImage()
+            }
+        }
+    }, { rootMargin: "320px 0px" }) : null
+
     private divElement: HTMLDivElement = document.createElement("div")
 
-    private imageBlob: Blob | null = null
+    private imageRequest: Promise<Blob | null> | null = null
     private imageBlobUrl: string | null = null
     private imageElement: HTMLImageElement = document.createElement("img")
     private posterElement: HTMLDivElement = document.createElement("div")
@@ -98,63 +109,68 @@ export class Game implements Component {
         this.divElement.addEventListener("click", this.onClick.bind(this))
         this.divElement.addEventListener("contextmenu", this.onContextMenu.bind(this))
         this.divElement.addEventListener("keydown", event => {
-            if (event.key == "Enter" || event.key == " ") {
+            if (event.target === this.divElement && (event.key == "Enter" || event.key == " ")) {
                 event.preventDefault()
                 this.divElement.click()
             }
         })
 
-        this.forceLoadImage(false)
-
         this.updateCache(cache)
     }
 
-    async forceLoadImage(forceServerRefresh: boolean) {
-        const blob = await apiGetAppImage(this.api, {
-            host_id: this.hostId,
-            app_id: this.appId,
-            force_refresh: forceServerRefresh
-        })
-
-        // Sunshine's gray stock covers get a themed poster instead
-        if (await isPlaceholderArt(blob)) {
-            this.posterElement.classList.add("is-placeholder")
-            return
+    // The featured poster and its tile share one request and one grayscale check.
+    loadImage(): Promise<Blob | null> {
+        if (!this.imageRequest) {
+            this.imageRequest = apiGetAppImage(this.api, {
+                host_id: this.hostId, app_id: this.appId, force_refresh: false
+            }).then(async blob => {
+                const placeholder = await isPlaceholderArt(blob)
+                this.posterElement.classList.toggle("is-placeholder", placeholder)
+                return placeholder ? null : blob
+            }).catch(() => {
+                // Artwork is optional. Keep the title visible and retry on the next mount.
+                this.imageRequest = null
+                return null
+            })
         }
-        this.posterElement.classList.remove("is-placeholder")
-
-        this.imageBlob = blob
-        this.updateImage()
-    }
-    private updateImage() {
-        // generate and set url
-        if (this.imageBlob && !this.imageBlobUrl && this.mounted > 0) {
-            this.imageBlobUrl = URL.createObjectURL(this.imageBlob)
-
-            this.imageElement.onload = () => {
-                this.imageElement.hidden = false
-                this.posterElement.classList.add("has-art")
-            }
-            this.imageElement.src = this.imageBlobUrl
-        }
-
-        // revoke url
-        if (this.imageBlobUrl && this.mounted <= 0) {
-            URL.revokeObjectURL(this.imageBlobUrl)
-            this.imageBlobUrl = null
-
-            this.posterElement.classList.remove("has-art")
-            this.imageElement.hidden = true
-            this.imageElement.removeAttribute("src")
-        }
+        return this.imageRequest
     }
 
-    getImageBlob(): Blob | null {
-        return this.imageBlob
+    private async showImage() {
+        const blob = await this.loadImage()
+        if (!blob || !this.divElement.parentNode || this.imageBlobUrl) return
+        this.imageBlobUrl = URL.createObjectURL(blob)
+        this.imageElement.onload = () => {
+            this.imageElement.hidden = false
+            this.posterElement.classList.add("has-art")
+        }
+        this.imageElement.onerror = () => {
+            this.imageRequest = null
+            this.clearImage()
+        }
+        this.imageElement.src = this.imageBlobUrl
+    }
+
+    private clearImage() {
+        if (!this.imageBlobUrl) return
+        URL.revokeObjectURL(this.imageBlobUrl)
+        this.imageBlobUrl = null
+        this.imageElement.onload = this.imageElement.onerror = null
+        this.imageElement.hidden = true
+        this.imageElement.removeAttribute("src")
+        this.posterElement.classList.remove("has-art")
+    }
+
+    private stopObserving() {
+        Game.observer?.unobserve(this.divElement)
+        Game.pendingPosters.delete(this.divElement)
     }
 
     updateCache(cache: GameCache) {
+        const previous = this.cache
         this.cache = cache
+        if (this.titleElement.textContent && previous.title === cache.title
+            && previous.activeApp === cache.activeApp && previous.is_hdr_supported === cache.is_hdr_supported) return
         this.titleElement.innerText = this.cache.title
         this.divElement.title = this.cache.title
         const placeholder = placeholderIcon(this.cache.title)
@@ -293,17 +309,19 @@ export class Game implements Component {
     }
 
     mount(parent: HTMLElement): void {
-        this.mounted++
-        this.updateImage()
-
         parent.appendChild(this.divElement)
+        if (Game.observer) {
+            Game.pendingPosters.set(this.divElement, this)
+            Game.observer.observe(this.divElement)
+        } else {
+            void this.showImage()
+        }
     }
+
     unmount(parent: HTMLElement): void {
-
+        this.stopObserving()
+        this.clearImage()
         parent.removeChild(this.divElement)
-
-        this.mounted--
-        this.updateImage()
     }
 }
 

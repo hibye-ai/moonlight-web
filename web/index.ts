@@ -408,6 +408,8 @@ class MainApp implements Component {
                 this.gameList = new GameList(this.api, extraInfo?.hostId, extraInfo?.hostCache ?? null)
                 this.gameList.addForceReloadListener(this.forceFetch.bind(this))
                 this.gameList.addSettingsListener(this.onGameSettings.bind(this))
+            } else {
+                void this.gameList.forceFetch()
             }
             this.gameList.setHostName(hostName)
 
@@ -455,7 +457,7 @@ class MainApp implements Component {
 
         await Promise.all([
             this.hostList.forceFetch(),
-            this.gameList?.forceFetch()
+            this.currentDisplay === "games" ? this.gameList?.forceFetch() : undefined
         ])
         this.hostsLoaded = true
         this.updateHostsEmpty()
@@ -502,12 +504,12 @@ class MainApp implements Component {
             this.hostAddButton.disabled = true
         }
     }
+    private activeGameRevision = 0
     private async refreshGameListActiveGame() {
+        const revision = ++this.activeGameRevision
         const gameList = this.gameList
         const hostId = gameList?.getHostId()
-        if (hostId == null) {
-            return
-        }
+        if (hostId == null || !gameList?.isMounted()) return
 
         const host = this.hostList.getHost(hostId)
 
@@ -521,10 +523,8 @@ class MainApp implements Component {
             }
         }
 
-        if (currentGame != null) {
-            gameList?.setActiveGame(currentGame)
-        } else {
-            gameList?.setActiveGame(null)
+        if (revision === this.activeGameRevision && gameList === this.gameList && gameList.isMounted()) {
+            gameList.setActiveGame(currentGame)
         }
     }
 

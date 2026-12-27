@@ -16,36 +16,26 @@ export abstract class FetchListComponent<Data, T extends Component> implements F
     abstract forceFetch(forceServerRefresh?: boolean): Promise<void>
 
     updateCache(cache: Array<Data>) {
-        // Remove all non existing new data
-        // Update all already existing components
-        for (let i = 0; i < this.list.get().length; i++) {
-            let component = this.list.get()[i]
-
-            const dataId = this.getComponentDataId(component)
-
-            const cacheIndex = cache.findIndex(data => this.getDataId(data) == dataId)
-            if (cacheIndex == -1) {
-                this.removeList(i)
-
-                // removing an element will shift the array to the left
-                // -> this means that we need to decr to get the next value because we incr in the loop
-                i--
-            } else {
-                this.updateComponentData(component, cache[cacheIndex])
-            }
+        const pending = new Map<number, Data>()
+        for (const data of cache) {
+            const id = this.getDataId(data)
+            if (!pending.has(id)) pending.set(id, data)
         }
 
-        // All all newly created data
-        for (let i = 0; i < cache.length; i++) {
-            let data = cache[i]
-
-            const dataId = this.getDataId(data)
-
-            const listIndex = this.list.get().findIndex(component => this.getComponentDataId(component) == dataId)
-            if (listIndex == -1) {
-                this.insertList(dataId, data)
+        this.list.batch(() => {
+            const existing = this.list.get()
+            for (let index = existing.length - 1; index >= 0; index--) {
+                const component = existing[index]
+                const id = this.getComponentDataId(component)
+                if (pending.has(id)) {
+                    this.updateComponentData(component, pending.get(id)!)
+                    pending.delete(id)
+                } else {
+                    this.removeList(index)
+                }
             }
-        }
+            for (const [id, data] of pending) this.insertList(id, data)
+        })
     }
 
     protected abstract insertList(dataId: number, data: Data): void

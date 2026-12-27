@@ -1,11 +1,14 @@
-import { DetailedHost, UndetailedHost } from "../../api_bindings.js"
-import { Api, apiGetHosts } from "../../api.js"
+import { DetailedHost, DetailedUser, UndetailedHost } from "../../api_bindings.js"
+import { Api, apiGetHosts, apiGetUser } from "../../api.js"
 import { ComponentEvent } from "../index.js"
 import { Host, HostEventListener } from "./index.js"
 import { FetchListComponent } from "../fetch_list.js"
 
 export class HostList extends FetchListComponent<DetailedHost | UndetailedHost, Host> {
     private api: Api
+    private user: DetailedUser | null = null
+    private loading: Promise<void> | null = null
+    private updatingList = false
 
     private eventTarget = new EventTarget()
 
@@ -18,10 +21,22 @@ export class HostList extends FetchListComponent<DetailedHost | UndetailedHost, 
         this.api = api
     }
 
-    async forceFetch() {
-        const hosts = await apiGetHosts(this.api)
+    forceFetch(): Promise<void> {
+        if (!this.loading) {
+            this.loading = this.loadHosts().finally(() => { this.loading = null })
+        }
+        return this.loading
+    }
 
-        this.updateCache(hosts.response.hosts)
+    private async loadHosts() {
+        const [hosts, user] = await Promise.all([apiGetHosts(this.api), apiGetUser(this.api)])
+        this.user = user
+        this.updatingList = true
+        try {
+            this.updateCache(hosts.response.hosts)
+        } finally {
+            this.updatingList = false
+        }
         for (const host of this.list.get()) {
             host.setLoading(true)
         }
@@ -44,7 +59,7 @@ export class HostList extends FetchListComponent<DetailedHost | UndetailedHost, 
     }
 
     protected updateComponentData(component: Host, data: DetailedHost | UndetailedHost): void {
-        component.updateCache(data, null)
+        component.updateCache(data, this.user)
     }
     protected getComponentDataId(component: Host): number {
         return component.getHostId()
@@ -54,24 +69,25 @@ export class HostList extends FetchListComponent<DetailedHost | UndetailedHost, 
     }
 
     public insertList(dataId: number, data: DetailedHost | UndetailedHost | null): void {
-        const newHost = new Host(this.api, dataId, data)
+        const newHost = new Host(this.api, dataId, data, this.user)
 
         this.list.append(newHost)
 
-        newHost.addHostRemoveListener(this.removeHostListener.bind(this))
-        newHost.addHostOpenListener(this.onHostOpenEvent.bind(this))
-        this.eventTarget.dispatchEvent(new Event("ml-hostschanged"))
+        newHost.addHostRemoveListener(this.removeHostListener)
+        newHost.addHostOpenListener(this.onHostOpenEvent)
+        if (!this.updatingList) this.eventTarget.dispatchEvent(new Event("ml-hostschanged"))
     }
     public removeList(listIndex: number): void {
         const hostComponent = this.list.remove(listIndex)
 
-        hostComponent?.addHostOpenListener(this.onHostOpenEvent.bind(this))
-        hostComponent?.removeHostRemoveListener(this.removeHostListener.bind(this))
-        this.eventTarget.dispatchEvent(new Event("ml-hostschanged"))
+        if (!hostComponent) return
+        hostComponent.removeHostOpenListener(this.onHostOpenEvent)
+        hostComponent.removeHostRemoveListener(this.removeHostListener)
+        if (!this.updatingList) this.eventTarget.dispatchEvent(new Event("ml-hostschanged"))
     }
 
-    private removeHostListener(event: ComponentEvent<Host>) {
-        const listIndex = this.list.get().findIndex(component => component.getHostId() == event.component.getHostId())
+    private readonly removeHostListener = (event: ComponentEvent<Host>) => {
+        const listIndex = this.list.get().indexOf(event.component)
 
         this.removeList(listIndex)
     }
@@ -87,7 +103,7 @@ export class HostList extends FetchListComponent<DetailedHost | UndetailedHost, 
         return this.list.get().find(host => host.getHostId() == hostId)
     }
 
-    private onHostOpenEvent(event: ComponentEvent<Host>) {
+    private readonly onHostOpenEvent = (event: ComponentEvent<Host>) => {
         this.eventTarget.dispatchEvent(new ComponentEvent("ml-hostopen", event.component))
     }
 

@@ -29,15 +29,15 @@ export class RoleList extends FetchListComponent<UndetailedRole, Role> {
 
         this.list.append(newRole)
 
-        newRole.addClickedListener(this.onRoleClicked.bind(this))
-        newRole.addDeletedListener(this.onRoleDeleted.bind(this))
+        newRole.addClickedListener(this.onRoleClicked)
+        newRole.addDeletedListener(this.onRoleDeleted)
     }
     protected removeList(listIndex: number): void {
 
         const userComponent = this.list.remove(listIndex)
 
-        userComponent?.removeClickedListener(this.onRoleClicked.bind(this))
-        userComponent?.removeDeletedListener(this.onRoleDeleted.bind(this))
+        userComponent?.removeClickedListener(this.onRoleClicked)
+        userComponent?.removeDeletedListener(this.onRoleDeleted)
     }
 
     setFilter(filter: string) {
@@ -49,11 +49,11 @@ export class RoleList extends FetchListComponent<UndetailedRole, Role> {
     removeRole(id: number) {
         const componentIndex = this.list.get().findIndex(user => user.getRoleId() == id)
         if (componentIndex != -1) {
-            this.list.remove(componentIndex)
+            this.removeList(componentIndex)
         }
     }
 
-    private onRoleClicked(event: ComponentEvent<Role>) {
+    private readonly onRoleClicked = (event: ComponentEvent<Role>) => {
         this.eventTarget.dispatchEvent(new ComponentEvent("ml-userclicked", event.component))
     }
 
@@ -64,9 +64,9 @@ export class RoleList extends FetchListComponent<UndetailedRole, Role> {
         this.eventTarget.removeEventListener("ml-userclicked", listener as EventListenerOrEventListenerObject, options)
     }
 
-    private onRoleDeleted(event: ComponentEvent<Role>) {
+    private readonly onRoleDeleted = (event: ComponentEvent<Role>) => {
         // Remove from our list
-        this.list.removeValue(event.component)
+        this.removeList(this.list.get().indexOf(event.component))
 
         // Call other listeners
         this.eventTarget.dispatchEvent(new ComponentEvent("ml-userdeleted", event.component))

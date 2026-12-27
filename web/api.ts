@@ -437,18 +437,24 @@ export async function apiAuthenticate(api: Api, retryOnFail?: boolean): Promise<
     return (await apiAuthenticateState(api, retryOnFail)).authenticated
 }
 
+// Coalesce simultaneous reads from the library, toolbar and settings for this API only.
+// Always fetch again after completion so permission changes and retries still work.
+const currentUserRequests = new WeakMap<Api, Promise<DetailedUser>>()
 export async function apiGetUser(api: Api, query?: GetUserQuery): Promise<DetailedUser> {
-    if (!query || (query.name == null && query.user_id == null)) {
-        if (api.user) {
-            return api.user
-        }
+    if (query && (query.name != null || query.user_id != null)) {
+        return await fetchApi(api, "/user", GET, { query }) as DetailedUser
     }
+    if (api.user) return api.user
+    const pending = currentUserRequests.get(api)
+    if (pending) return pending
 
-    const response = await fetchApi(api, "/user", GET, {
-        query: query ?? { name: null, user_id: null }
-    })
-
-    return response as DetailedUser
+    const request = fetchApi(api, "/user", GET, { query: { name: null, user_id: null } }) as Promise<DetailedUser>
+    currentUserRequests.set(api, request)
+    try {
+        return await request
+    } finally {
+        currentUserRequests.delete(api)
+    }
 }
 export async function apiGetUsers(api: Api): Promise<GetUsersResponse> {
     const response = await fetchApi(api, "/users", GET)

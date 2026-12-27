@@ -1,4 +1,4 @@
-import { Api, apiGetAppImage, apiGetApps } from "../../api.js";
+import { Api, apiGetApps } from "../../api.js";
 import { App } from "../../api_bindings.js";
 import { FetchListComponent } from "../fetch_list.js";
 import { ComponentEvent } from "../index.js";
@@ -6,7 +6,6 @@ import { Game, GameCache, GameEventListener, hashHue, startStream, stopStream } 
 import { getCurrentLanguage, getTranslations } from "../../i18n.js";
 import { icon } from "../icons.js";
 import { makeActionButton } from "../shell.js";
-import { isPlaceholderArt } from "./art.js";
 
 export class GameList extends FetchListComponent<App, Game> {
     private api: Api
@@ -29,7 +28,9 @@ export class GameList extends FetchListComponent<App, Game> {
     private heroActions = document.createElement("div")
     private resumeButton: HTMLButtonElement
     private stopButton: HTMLButtonElement
-    private heroArtAppId: number | null = null
+    private fetchRevision = 0
+    private heroRevision = 0
+    private heroGame: Game | null = null
     private heroArtUrl: string | null = null
 
     // Toolbar
@@ -97,8 +98,6 @@ export class GameList extends FetchListComponent<App, Game> {
         this.toolbar.appendChild(searchWrap)
         this.root.appendChild(this.toolbar)
 
-        this.list.mount(this.root)
-
         this.emptyElement.classList.add("empty-inline")
         this.emptyElement.innerText = i.ui.noResults
         this.emptyElement.hidden = true
@@ -120,22 +119,28 @@ export class GameList extends FetchListComponent<App, Game> {
     }
 
     setActiveGame(appId: number | null) {
+        if (this.activeApp === appId) return
         this.activeApp = appId
-
-        this.forceFetch()
+        for (const game of this.list.get()) {
+            game.updateCache({ ...game.getCache(), activeApp: appId })
+        }
+        this.renderHero()
     }
 
     async forceFetch() {
+        const revision = ++this.fetchRevision
         const apps = await apiGetApps(this.api, {
             host_id: this.hostId,
         })
 
-        this.updateCache(apps)
+        if (revision === this.fetchRevision) this.updateCache(apps)
     }
 
     updateCache(cache: App[]): void {
-        super.updateCache(cache)
-        this.applyFilter()
+        this.list.batch(() => {
+            super.updateCache(cache)
+            this.applyFilter()
+        })
         this.renderHero()
     }
 
@@ -146,8 +151,8 @@ export class GameList extends FetchListComponent<App, Game> {
         } else {
             this.list.setFilter(game => game.getTitle().toLocaleLowerCase().includes(query))
         }
-        const visible = this.list.get().filter(game => query.length == 0 || game.getTitle().toLocaleLowerCase().includes(query))
-        this.emptyElement.hidden = visible.length > 0 || this.list.get().length == 0
+        const visible = this.list.get().some(game => query.length == 0 || game.getTitle().toLocaleLowerCase().includes(query))
+        this.emptyElement.hidden = visible || this.list.get().length == 0
     }
 
     private renderHero() {
@@ -172,15 +177,13 @@ export class GameList extends FetchListComponent<App, Game> {
         this.heroMeta.hidden = this.heroMeta.innerText.length == 0
 
         this.hero.style.setProperty("--hue", `${hashHue(active?.getTitle() ?? this.hostName ?? "")}`)
-        this.setHeroArt(active?.getAppId() ?? null)
+        void this.setHeroArt(this.root.parentNode && active ? active : null)
     }
 
-    private async setHeroArt(appId: number | null) {
-        if (this.heroArtAppId == appId) {
-            return
-        }
-        this.heroArtAppId = appId
-
+    private async setHeroArt(game: Game | null) {
+        if (this.heroGame === game) return
+        const revision = ++this.heroRevision
+        this.heroGame = game
         if (this.heroArtUrl) {
             URL.revokeObjectURL(this.heroArtUrl)
             this.heroArtUrl = null
@@ -188,23 +191,16 @@ export class GameList extends FetchListComponent<App, Game> {
         this.hero.style.removeProperty("--art")
         this.hero.classList.remove("has-art")
 
-        if (appId == null) {
-            return
-        }
-
-        const blob = await apiGetAppImage(this.api, { host_id: this.hostId, app_id: appId, force_refresh: false })
-        if (this.heroArtAppId != appId || await isPlaceholderArt(blob)) {
-            return
-        }
+        if (!game) return
+        const blob = await game.loadImage()
+        if (revision !== this.heroRevision || !blob) return
         this.heroArtUrl = URL.createObjectURL(blob)
         this.hero.style.setProperty("--art", `url("${this.heroArtUrl}")`)
         this.hero.classList.add("has-art")
     }
 
     private createCache(data: App): GameCache {
-        const cache = data as GameCache
-        cache.activeApp = this.activeApp
-        return cache
+        return { ...data, activeApp: this.activeApp }
     }
 
     protected updateComponentData(component: Game, data: App): void {
@@ -222,16 +218,22 @@ export class GameList extends FetchListComponent<App, Game> {
         const cache = this.createCache(data)
 
         const game = new Game(this.api, this.hostId, dataId, cache)
-        game.addForceReloadListener(this.onForceReload.bind(this))
-        game.addSettingsListener(this.onSettings.bind(this))
+        game.addForceReloadListener(this.onForceReload)
+        game.addSettingsListener(this.onSettings)
 
         this.list.append(game)
     }
 
-    private onForceReload(event: ComponentEvent<Game>) {
+    protected removeList(index: number) {
+        const game = this.list.remove(index)
+        game?.removeForceReloadListener(this.onForceReload)
+        game?.removeSettingsListener(this.onSettings)
+    }
+
+    private readonly onForceReload = (event: ComponentEvent<Game>) => {
         this.eventTarget.dispatchEvent(new ComponentEvent("ml-gamereload", event.component))
     }
-    private onSettings(event: ComponentEvent<Game>) {
+    private readonly onSettings = (event: ComponentEvent<Game>) => {
         this.eventTarget.dispatchEvent(new ComponentEvent("ml-gamesettings", event.component))
     }
 
@@ -252,10 +254,20 @@ export class GameList extends FetchListComponent<App, Game> {
         return this.hostId
     }
 
+    isMounted(): boolean {
+        return this.root.parentNode !== null
+    }
+
     mount(parent: HTMLElement): void {
         parent.appendChild(this.root)
+        this.list.mount(this.root)
+        this.root.appendChild(this.emptyElement)
+        this.renderHero()
     }
     unmount(parent: HTMLElement): void {
+        this.fetchRevision++
+        void this.setHeroArt(null)
+        this.list.unmount(this.root)
         parent.removeChild(this.root)
     }
 }

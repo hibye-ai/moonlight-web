@@ -10,134 +10,106 @@ export type ListFilter<T extends Component> = (component: T) => boolean
 
 export class ListComponent<T extends Component> implements Component {
 
-    private unfilteredList: Array<T>
-    private list: Array<T>
-
-    private mounted: number = 0
-    private remountIsInsertTransition: boolean
-
-    private listElement = document.createElement("ul")
-    private liElements: Array<HTMLLIElement> = []
-    private liClasses: string[]
-
-    constructor(list?: Array<T>, init?: ListComponentInit) {
-        this.unfilteredList = list ?? []
-        this.list = []
-
-        this.listElement.classList.add("list-like")
-        if (init?.listClasses) {
-            this.listElement.classList.add(...init?.listClasses)
-        }
-        this.liClasses = init?.elementLiClasses ?? []
-
-        this.remountIsInsertTransition = init?.remountIsInsert ?? true
-
-        this.syncLists()
-    }
-
-    private elementAt(index: number): HTMLLIElement {
-        let li = this.liElements[index]
-        if (!li) {
-            li = document.createElement("li")
-            li.classList.add(...this.liClasses)
-
-            this.liElements[index] = li
-        }
-
-        return li
-    }
-
-    private onAnimElementInserted(index: number) {
-        const element = this.liElements[index]
-
-        // let the element render and then add "list-show" for transitions :)
-        setTimeout(() => {
-            element.classList.add("list-show")
-        }, 0)
-    }
-    private onAnimElementRemoved(index: number) {
-        let element
-        while ((element = this.liElements[index]).classList.contains("list-show")) {
-            element.classList.remove("list-show")
-        }
-    }
-
+    private readonly unfilteredList: T[]
+    private readonly listElement = document.createElement("ul")
+    private readonly rows = new Map<T, HTMLLIElement>()
+    private readonly liClasses: string[]
+    private readonly remountIsInsertTransition: boolean
     private currentFilter: ListFilter<T> = () => true
-    setFilter(filter?: ListFilter<T>) {
-        if (!filter) {
-            filter = () => true
+    private batchDepth = 0
+
+    constructor(list?: T[], init?: ListComponentInit) {
+        this.unfilteredList = list ?? []
+        this.listElement.classList.add("list-like", ...(init?.listClasses ?? []))
+        this.liClasses = init?.elementLiClasses ?? []
+        this.remountIsInsertTransition = init?.remountIsInsert ?? true
+    }
+
+    // Updating a title can change the active filter even when the IDs are unchanged.
+    batch(update: () => void) {
+        this.batchDepth++
+        try {
+            update()
+        } finally {
+            this.batchDepth--
+            this.syncLists()
         }
+    }
 
-        this.currentFilter = filter
-
+    setFilter(filter?: ListFilter<T>) {
+        this.currentFilter = filter ?? (() => true)
         this.syncLists()
     }
-    private syncLists() {
-        const newList = this.unfilteredList.filter(this.currentFilter)
 
-        // Unmount all old components
-        for (let index = 0; index < this.list.length; index++) {
-            const oldComponent = this.list[index]
-            const element = this.elementAt(index)
+    sort(compare: (a: T, b: T) => number) {
+        this.unfilteredList.sort(compare)
+        this.syncLists()
+    }
 
-            oldComponent.unmount(element)
+    private detach(component: T, row: HTMLLIElement) {
+        component.unmount(row)
+        this.listElement.removeChild(row)
+        this.rows.delete(component)
+    }
 
-            if (index >= newList.length) {
-                this.listElement.removeChild(element)
-            }
+    private syncLists(animate = true) {
+        if (this.batchDepth || !this.listElement.parentNode) return
+
+        const visible = new Set(this.unfilteredList.filter(this.currentFilter))
+        for (const [component, row] of this.rows) {
+            if (!visible.has(component)) this.detach(component, row)
         }
 
-        // Mount all new components and unmount old
-        for (let index = 0; index < newList.length; index++) {
-            const newComponent = newList[index]
-            const element = this.elementAt(index)
-
-            if (this.list.length <= index) {
-                this.listElement.appendChild(element)
+        const added: HTMLLIElement[] = []
+        let index = 0
+        for (const component of visible) {
+            let row = this.rows.get(component)
+            const isNew = !row
+            const next = this.listElement.children[index++]
+            if (!row) {
+                row = document.createElement("li")
+                row.classList.add(...this.liClasses)
+                this.rows.set(component, row)
+                added.push(row)
             }
-
-            newComponent.mount(element)
+            if (next !== row) {
+                if (next) this.listElement.insertBefore(row, next)
+                else this.listElement.appendChild(row)
+            }
+            if (isNew) component.mount(row)
         }
 
-        this.list = newList
+        if (added.length) {
+            const reveal = () => {
+                for (const row of added) row.classList.add("list-show")
+            }
+            if (animate) setTimeout(reveal, 0)
+            else reveal()
+        }
     }
 
     insert(index: number, value: T) {
-        if (index == this.unfilteredList.length) {
-            this.unfilteredList.push(value)
-        } else {
-            this.unfilteredList.splice(index, 0, value)
-        }
-
+        this.unfilteredList.splice(index, 0, value)
         this.syncLists()
-
-        this.onAnimElementInserted(index)
     }
+
     remove(index: number): T | null {
-        if (index >= this.unfilteredList.length) {
-            this.onAnimElementRemoved(index)
-        }
-
-        const value = this.unfilteredList.splice(index, 1)
-
+        if (!Number.isInteger(index) || index < 0 || index >= this.unfilteredList.length) return null
+        const [value] = this.unfilteredList.splice(index, 1)
         this.syncLists()
-
-        return value[0]
+        return value
     }
 
     append(value: T) {
-        this.insert(this.get().length, value)
+        this.insert(this.unfilteredList.length, value)
     }
+
     removeValue(value: T) {
-        const index = this.get().indexOf(value)
-        if (index != -1) {
-            this.remove(index)
-        }
+        this.remove(this.unfilteredList.indexOf(value))
     }
 
     clear() {
-        this.unfilteredList.splice(0, this.unfilteredList.length)
-
+        this.unfilteredList.length = 0
         this.syncLists()
     }
 
@@ -146,39 +118,14 @@ export class ListComponent<T extends Component> implements Component {
     }
 
     mount(parent: Element): void {
-        this.mounted++
-
+        if (this.listElement.parentNode === parent) return
         parent.appendChild(this.listElement)
-
-        // Mount all elements
-        if (this.mounted == 1) {
-            this.syncLists()
-
-            if (this.remountIsInsertTransition) {
-                for (let i = 0; i < this.list.length; i++) {
-                    this.onAnimElementInserted(i)
-                }
-            }
-        }
+        this.syncLists(this.remountIsInsertTransition)
     }
+
     unmount(parent: Element): void {
-        this.mounted--
-
+        if (this.listElement.parentNode !== parent) return
+        for (const [component, row] of this.rows) this.detach(component, row)
         parent.removeChild(this.listElement)
-
-        // Unmount all elements
-        if (this.mounted == 0) {
-            if (this.remountIsInsertTransition) {
-                for (let i = 0; i < this.list.length; i++) {
-                    this.onAnimElementRemoved(i)
-                }
-            }
-
-            for (let index = this.list.length - 1; index >= 0; index--) {
-                const element = this.elementAt(index)
-                this.listElement.removeChild(element)
-            }
-            this.list = []
-        }
     }
 }

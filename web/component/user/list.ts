@@ -29,15 +29,15 @@ export class UserList extends FetchListComponent<DetailedUser, User> {
 
         this.list.append(newUser)
 
-        newUser.addClickedListener(this.onUserClicked.bind(this))
-        newUser.addDeletedListener(this.onUserDeleted.bind(this))
+        newUser.addClickedListener(this.onUserClicked)
+        newUser.addDeletedListener(this.onUserDeleted)
     }
     protected removeList(listIndex: number): void {
 
         const userComponent = this.list.remove(listIndex)
 
-        userComponent?.removeClickedListener(this.onUserClicked.bind(this))
-        userComponent?.removeDeletedListener(this.onUserDeleted.bind(this))
+        userComponent?.removeClickedListener(this.onUserClicked)
+        userComponent?.removeDeletedListener(this.onUserDeleted)
     }
 
     setFilter(filter: string) {
@@ -49,11 +49,11 @@ export class UserList extends FetchListComponent<DetailedUser, User> {
     removeUser(id: number) {
         const componentIndex = this.list.get().findIndex(user => user.getUserId() == id)
         if (componentIndex != -1) {
-            this.list.remove(componentIndex)
+            this.removeList(componentIndex)
         }
     }
 
-    private onUserClicked(event: ComponentEvent<User>) {
+    private readonly onUserClicked = (event: ComponentEvent<User>) => {
         this.eventTarget.dispatchEvent(new ComponentEvent("ml-userclicked", event.component))
     }
 
@@ -64,9 +64,9 @@ export class UserList extends FetchListComponent<DetailedUser, User> {
         this.eventTarget.removeEventListener("ml-userclicked", listener as EventListenerOrEventListenerObject, options)
     }
 
-    private onUserDeleted(event: ComponentEvent<User>) {
+    private readonly onUserDeleted = (event: ComponentEvent<User>) => {
         // Remove from our list
-        this.list.removeValue(event.component)
+        this.removeList(this.list.get().indexOf(event.component))
 
         // Call other listeners
         this.eventTarget.dispatchEvent(new ComponentEvent("ml-userdeleted", event.component))

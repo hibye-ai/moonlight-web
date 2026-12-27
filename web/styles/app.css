@@ -1301,6 +1301,7 @@ button[type="submit"]:hover:not(:disabled) {
 
 .game-tile:hover .game-play,
 .game-tile:hover .tile-more,
+.game-tile .tile-more:focus-visible,
 .game-tile:focus-visible .game-play {
     opacity: 1;
 }
@@ -1938,6 +1939,10 @@ input[type="file"] {
 /* ---------- Context menu ---------- */
 
 .context-menu-background {
+    max-height: calc(100vh - 16px);
+    max-height: calc(100dvh - 16px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     position: fixed;
     z-index: 200;
     min-width: 220px;
