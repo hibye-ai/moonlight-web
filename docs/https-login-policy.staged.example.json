@@ -1,0 +1,15 @@
+{
+  "web_server": {
+    "bind_address": "0.0.0.0:8080",
+    "certificate": null,
+    "session_cookie_secure": true,
+    "session_idle_timeout_seconds": 1800,
+    "allow_insecure_http_login": false,
+    "first_login_create_admin": false,
+    "first_login_assign_global_hosts": false,
+    "default_user_id": null,
+    "default_role_id": null,
+    "forwarded_header": null,
+    "trusted_forwarded_proto_ips": []
+  }
+}

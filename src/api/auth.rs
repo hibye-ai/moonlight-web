@@ -20,7 +20,10 @@ use crate::app::{
     user::{Admin, AuthenticatedUser},
 };
 
+pub mod second_factor;
+mod security_headers;
 mod transport;
+pub use security_headers::security_headers;
 
 pub const COOKIE_SESSION_TOKEN_NAME: &str = "mlSession";
 
@@ -199,7 +202,7 @@ async fn login(
     let first_admin_setup = request.first_admin_setup == Some(true);
     let user_result = if first_admin_setup {
         app.try_add_first_login(username, password).await
-    } else if app.config().web_server.first_login_create_admin {
+    } else if app.bootstrap_available().await {
         match app
             .try_add_first_login(username.clone(), password.clone())
             .await
@@ -216,13 +219,8 @@ async fn login(
             .await
     };
 
-    let user = match user_result {
-        Ok(user) => {
-            // Settle this reservation without erasing other clients' or
-            // overlapping requests' failures, including for the same account.
-            admission.record_success();
-            user
-        }
+    let mut user = match user_result {
+        Ok(user) => user,
         Err(AppError::CredentialsWrong | AppError::UserNotFound) => {
             admission.record_failure();
             return Err(AppError::CredentialsWrong.into());
@@ -238,7 +236,26 @@ async fn login(
 
     let session_expiration = app.config().web_server.session_cookie_expiration;
 
-    let session = user.new_session(session_expiration).await?;
+    let session = match app
+        .login_session(&mut user, secure_cookie, request.second_factor)
+        .await
+    {
+        Ok(Some(session)) => {
+            admission.record_success();
+            session
+        }
+        // Release the reservation without clearing previous failures. A valid
+        // password alone never issues a session for an enrolled account.
+        Ok(None) => {
+            return Ok(HttpResponse::Unauthorized()
+                .json(serde_json::json!({ "second_factor_required": true })));
+        }
+        Err(AppError::CredentialsWrong) => {
+            admission.record_failure();
+            return Err(AppError::CredentialsWrong.into());
+        }
+        Err(err) => return Err(err.into()),
+    };
     let mut session_bytes = [0; _];
     let session_str = session.encode(&mut session_bytes);
 
@@ -330,7 +347,7 @@ async fn can_bootstrap_first_admin(app: &App, req: &HttpRequest) -> bool {
         return false;
     }
 
-    matches!(app.has_users().await, Ok(false))
+    app.bootstrap_available().await
 }
 
 #[get("/authenticate")]
@@ -370,3 +387,6 @@ mod migration_artifact_tests;
 
 #[cfg(test)]
 mod session_issuance_tests;
+
+#[cfg(test)]
+mod second_factor_tests;

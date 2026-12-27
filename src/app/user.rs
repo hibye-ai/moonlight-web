@@ -82,7 +82,7 @@ impl User {
         self.id
     }
 
-    async fn storage_user(&mut self) -> Result<Arc<StorageUser>, AppError> {
+    pub(super) async fn storage_user(&mut self) -> Result<Arc<StorageUser>, AppError> {
         if let Some(storage) = self.cache_storage.as_ref() {
             return Ok(storage.clone());
         }
@@ -167,10 +167,15 @@ impl User {
 
     pub async fn authenticate(mut self, auth: &UserAuth) -> Result<AuthenticatedUser, AppError> {
         match auth {
-            UserAuth::None if self.is_default_user().await? => Ok(AuthenticatedUser {
-                inner: self,
-                pin: None,
-            }),
+            UserAuth::None
+                if self.is_default_user().await?
+                    && self.storage_user().await?.recovery_codes_left.is_none() =>
+            {
+                Ok(AuthenticatedUser {
+                    inner: self,
+                    pin: None,
+                })
+            }
             UserAuth::UserPassword { username, password } => {
                 let storage = self.storage_user().await?;
 
@@ -236,7 +241,7 @@ impl User {
                 let mut authenticated = AuthenticatedUser {
                     inner: self,
                     // Pin both the generation and the identity incarnation the
-                    // credential was actually verified against, so `new_session`
+                    // credential was actually verified against, so `issue_session`
                     // cannot launder a stale verification into a usable token either.
                     pin: Some(CredentialPin::new(observed_version, observed_epoch)),
                 };
@@ -285,7 +290,9 @@ impl User {
                 }
 
                 let storage = self.storage_user().await?;
-                if storage.name.as_str() == username.as_str() {
+                if storage.name.as_str() == username.as_str()
+                    && storage.recovery_codes_left.is_none()
+                {
                     Ok(AuthenticatedUser {
                         inner: self,
                         pin: None,
@@ -352,7 +359,23 @@ impl AuthenticatedUser {
         Ok(())
     }
 
+    pub(crate) async fn factor_account(&mut self) -> Result<(String, Option<usize>), AppError> {
+        let user = self.storage_user().await?;
+        if user.password.is_none() {
+            return Err(AppError::Forbidden);
+        }
+        Ok((user.name.clone(), user.recovery_codes_left))
+    }
+
+    #[cfg(test)]
     pub async fn new_session(&self, expiration: Duration) -> Result<SessionToken, AppError> {
+        self.issue_session(expiration).await
+    }
+
+    pub(super) async fn issue_session(
+        &self,
+        expiration: Duration,
+    ) -> Result<SessionToken, AppError> {
         let app = self.app.access()?;
 
         // AR-01: when this handle came from a credential check, the token may only

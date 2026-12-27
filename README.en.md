@@ -75,6 +75,8 @@ For access from other devices, see [Setup](#setup) and [Configuring HTTPS](#conf
 
 ## Setup
 
+Create the first administrator on a trusted network before opening access. See [Sign-in security](docs/login-security.md#sign-in-security) for HTTPS, authenticator setup, recovery and session expiry.
+
 1. On first access, use the **Create Administrator Account** popup to choose a username and password for the first administrator account (shown only when no users exist under the default configuration).
 2. In **Library**, select **Add PC** and enter the Sunshine host's address. Use an address reachable from the Moonlight Web server, and leave the port blank when using Sunshine's default port.
 3. Select the new PC and enter the pairing PIN in Sunshine.

@@ -41,6 +41,7 @@ export type LoginPromptOptions = {
 type LoginAttemptResult =
     | { status: "ok" }
     | { status: "invalid_credentials" }
+    | { status: "cancelled" }
     | { status: "setup_already_completed" }
     | { status: "error", message: string }
 
@@ -96,10 +97,22 @@ async function tryLoginStep(options?: LoginPromptOptions): Promise<TryLoginOutco
         ? { name: userAuth.name, password: userAuth.password, first_admin_setup: true }
         : { name: userAuth.name, password: userAuth.password }
 
-    const loginResult = await apiLoginDetailed(api, request)
+    userAuth.name = userAuth.password = ""
+    let loginResult: LoginAttemptResult
+    try {
+        loginResult = await apiLoginDetailed(api, request)
+    } finally {
+        request.name = request.password = ""
+    }
+    if (loginResult.status === "cancelled") {
+        return allowCancel ? { status: "cancelled" } : { status: "retry", firstAdminSetup: false }
+    }
     if (loginResult.status == "ok") {
         if (!await apiAuthenticate(api)) {
-            showNotification("Login was successful but authentication doesn't work!")
+            showNotification(getCurrentLanguage() === "ko-KR"
+                ? "로그인 세션을 확인하지 못했습니다. 쿠키 설정을 확인하고 다시 로그인하세요."
+                : "Couldn't verify the session. Check cookies and sign in again.")
+            return { status: "retry", firstAdminSetup: false }
         }
         return { status: "authenticated", api }
     }
@@ -176,7 +189,9 @@ function buildRequest(api: Api, endpoint: string, method: string, init?: ApiFetc
         method: method,
         headers,
         body: init?.json && JSON.stringify(init.json),
-        credentials: "include"
+        credentials: "include",
+        // Never follow a redirect carrying a password, OTP or enrollment secret.
+        ...(endpoint === "/login" || endpoint === "/second-factor" ? { redirect: "error" as const, cache: "no-store" as const } : {})
     }
 
     return [url, request]
@@ -347,33 +362,58 @@ export async function fetchApi(api: Api, endpoint: string, method: string = GET,
     }
 }
 
-async function apiLoginDetailed(api: Api, request: PostLoginRequest): Promise<LoginAttemptResult> {
+async function isFactorChallenge(response: Response): Promise<boolean> {
+    if (!response.headers?.get("content-type")?.toLowerCase().startsWith("application/json")) return false
     try {
-        await fetchApi(api, "/login", "post", {
-            json: request,
-            response: "ignore"
-        })
-        return { status: "ok" }
-    } catch (e) {
-        if (e instanceof FetchError) {
-            const response = e.getResponse()
+        return (await response.json())?.second_factor_required === true
+    } catch {
+        return false
+    }
+}
 
-            if (response?.status == 409 && request.first_admin_setup === true) {
-                return { status: "setup_already_completed" }
+async function apiLoginDetailed(api: Api, request: PostLoginRequest & { second_factor?: string }): Promise<LoginAttemptResult> {
+    let verifying = !!request.second_factor
+    try {
+        try {
+            await fetchApi(api, "/login", POST, { json: request, response: "ignore" })
+        } catch (error) {
+            const response = error instanceof FetchError ? error.getResponse() : null
+            if (verifying || request.first_admin_setup || response?.status !== 401 || !await isFactorChallenge(response)) throw error
+            const { SecondFactorPrompt } = await import("./component/modal/second_factor.js")
+            const prompt = new SecondFactorPrompt({ action: "login" })
+            const input = await showModal(prompt)
+            if (!input) {
+                if (prompt.expired) showNotification(getCurrentLanguage() === "ko-KR" ? "인증 시간이 지났습니다. 다시 로그인하세요." : "Verification expired. Sign in again.")
+                return { status: "cancelled" }
             }
-            if (response && (response.status == 401 || response.status == 404)) {
-                return { status: "invalid_credentials" }
+            verifying = true
+            try {
+                await fetchApi(api, "/login", POST, { json: { ...request, second_factor: input.code }, response: "ignore" })
+            } finally {
+                input.code = ""
             }
-            showNotification(e.message)
-            return { status: "error", message: e.message }
         }
-        throw e
+        return { status: "ok" }
+    } catch (error) {
+        if (!(error instanceof FetchError)) throw error
+        const status = error.getResponse()?.status
+        if (status === 409 && request.first_admin_setup) return { status: "setup_already_completed" }
+        if (status === 401 || status === 404) {
+            if (!verifying) return { status: "invalid_credentials" }
+            await showMessage(getCurrentLanguage() === "ko-KR"
+                ? "인증에 실패했습니다. 새 인증 코드 또는 사용하지 않은 복구 코드로 다시 로그인하세요."
+                : "Verification failed. Sign in again with a new code or an unused recovery code.")
+            return { status: "cancelled" }
+        }
+        const message = status === 429 ? (getCurrentLanguage() === "ko-KR"
+            ? "로그인 시도가 너무 많습니다. 잠시 후 다시 시도하세요." : "Too many sign-in attempts. Try again later.") : error.message
+        showNotification(message)
+        return { status: "error", message }
     }
 }
 
 export async function apiLogin(api: Api, request: PostLoginRequest): Promise<boolean> {
-    const result = await apiLoginDetailed(api, request)
-    return result.status == "ok"
+    return (await apiLoginDetailed(api, request)).status === "ok"
 }
 
 export async function apiLogout(api: Api): Promise<boolean> {

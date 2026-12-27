@@ -19,8 +19,14 @@ pub enum UserAuth {
 }
 
 const SESSION_TOKEN_SIZE: usize = 32;
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SessionToken([u8; SESSION_TOKEN_SIZE]);
+
+impl fmt::Debug for SessionToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SessionToken([redacted])")
+    }
+}
 
 impl SessionToken {
     pub fn new() -> Result<Self, AppError> {

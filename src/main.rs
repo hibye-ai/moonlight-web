@@ -261,6 +261,7 @@ async fn start(config: Config) -> Result<(), anyhow::Error> {
                                 .add(("Cache-Control", "private, no-cache")),
                         )
                         .wrap(middleware::Compress::default())
+                        .wrap(middleware::from_fn(api::auth::security_headers))
                         .service(api_service())
                         .service(web_config_js_service())
                         .service(web_service()),

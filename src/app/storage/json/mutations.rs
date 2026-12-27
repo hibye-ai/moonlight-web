@@ -80,6 +80,11 @@ impl Drop for RoleDeletionReservation {
 
 /// One transactional mutation, owned by the writer once it is queued.
 pub(super) enum Mutation {
+    ChangeFactor {
+        user_id: UserId,
+        pin: CredentialPin,
+        change: FactorChange,
+    },
     AddUser(StorageUserAdd),
     AddFirstUser(StorageUserAdd),
     ModifyUser {
@@ -292,6 +297,50 @@ impl JsonStorage {
         let mut revoked_user = None;
 
         let outcome = match mutation {
+            Mutation::ChangeFactor {
+                user_id,
+                pin,
+                change,
+            } => {
+                let management_session = change.session();
+                if let Some(token) = management_session {
+                    let session = sessions.get(&token).ok_or(AppError::SessionTokenNotFound)?;
+                    if session.user_id != user_id.0
+                        || session.credential_version != pin.version.0
+                        || session.identity_epoch != pin.epoch
+                        || session
+                            .remaining(Instant::now(), self.idle_timeout)
+                            .is_zero()
+                    {
+                        return Err(AppError::SessionTokenNotFound);
+                    }
+                }
+                if data.identity_epoch != pin.epoch {
+                    return Err(AppError::CredentialsWrong);
+                }
+                let account = data
+                    .users
+                    .get_mut(&user_id.0)
+                    .ok_or(AppError::CredentialsWrong)?;
+                if account.credential_version != pin.version.0 || account.password.is_none() {
+                    return Err(AppError::CredentialsWrong);
+                }
+                change.apply(&mut account.second_factor)?;
+                // Enrollment and removal are credential changes. Ordinary successful
+                // logins only persist a consumed code and leave other sessions alone.
+                if management_session.is_some() {
+                    let version = allocate_staged_credential_version(
+                        &mut data,
+                        pin.version.0.saturating_add(1),
+                    );
+                    data.users
+                        .get_mut(&user_id.0)
+                        .ok_or(AppError::CredentialsWrong)?
+                        .credential_version = version;
+                    revoked_user = Some(user_id.0);
+                }
+                MutationOutcome::Done
+            }
             Mutation::AddUser(add) => {
                 // AR-03: role existence, name uniqueness, the insert and the commit
                 // lock are one transaction. A deletion that was already admitted is
@@ -314,6 +363,7 @@ impl JsonStorage {
                 let id = allocate_staged_user_id(&mut data)?;
 
                 let user = V3User {
+                    second_factor: None,
                     role_id: add.role_id.0,
                     name: add.name,
                     password: add.password.map(password_to_json),
@@ -334,19 +384,18 @@ impl JsonStorage {
                 if self.role_deletion_reservations.contains(add.role_id.0) {
                     return Err(AppError::RoleNotFound);
                 }
-                if !data.users.is_empty() {
+                if !data.users.is_empty() || data.next_user_id != 0 {
                     return Err(AppError::FirstUserAlreadyExists);
                 }
                 if !data.roles.contains_key(&add.role_id.0) {
                     return Err(AppError::RoleNotFound);
                 }
 
-                // AR-01: the bootstrap account obeys the same non-repeating id rule as
-                // every other account, so a pin cannot survive a delete/re-bootstrap
-                // cycle. A wipe-and-rebootstrap therefore never reinstates id 0.
+                // Account deletion must never enable public bootstrap again.
                 let id = allocate_staged_user_id(&mut data)?;
 
                 let user = V3User {
+                    second_factor: None,
                     role_id: add.role_id.0,
                     name: add.name,
                     password: add.password.map(password_to_json),
@@ -406,6 +455,9 @@ impl JsonStorage {
                     };
 
                     if let Some(password) = modify.password {
+                        if password.is_none() && user.second_factor.is_some() {
+                            return Err(AppError::Forbidden);
+                        }
                         user.password = password.map(password_to_json);
                     }
                     if let Some(role_id) = modify.role_id {
@@ -538,7 +590,7 @@ impl JsonStorage {
             }
         };
 
-        let text = serde_json::to_string_pretty(&Json::V3(data.clone()))
+        let text = serde_json::to_string_pretty(&Json::snapshot(data.clone()))
             .map_err(|_| AppError::StorageUnavailable)?;
 
         // Nothing live is touched until the candidate is durable, so a failed or

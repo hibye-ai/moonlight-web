@@ -1835,6 +1835,47 @@ input[type="file"] {
     border-radius: var(--radius-sm);
 }
 
+.factor-form p,
+.factor-setup {
+    font-size: 14px;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+}
+
+.factor-setup {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+}
+
+.factor-setup img {
+    width: min(196px, 100%);
+    justify-self: center;
+    image-rendering: pixelated;
+}
+
+.factor-setup summary {
+    cursor: pointer;
+    color: var(--muted);
+}
+
+.factor-setup code {
+    display: block;
+    padding: 10px;
+    background: var(--surface);
+    border-radius: var(--radius-sm);
+    white-space: pre-wrap;
+    font: 12px/1.65 var(--mono);
+    user-select: text;
+    -webkit-user-select: text;
+}
+
+.factor-setup label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
 .modal-message-text {
     white-space: pre-wrap;
     font-size: 15.5px;
@@ -4429,6 +4470,11 @@ input[type="range"]::-moz-range-thumb {
 
     .shell-main {
         padding: 18px 14px calc(92px + var(--safe-bottom));
+    }
+
+    .shell-main .settings-nav:not(.local-tabs) {
+        margin-inline: -14px;
+        padding-inline: 14px;
     }
 
     .page-title {

@@ -52,6 +52,8 @@ pub fn api_service() -> impl HttpServiceFactory {
             // -- Auth
             auth::login,
             auth::logout,
+            auth::second_factor::status,
+            auth::second_factor::manage,
             auth::authenticate
         ])
         .service(services![

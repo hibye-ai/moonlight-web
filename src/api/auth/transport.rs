@@ -30,7 +30,7 @@ pub(super) enum RequestTransport {
 }
 
 impl RequestTransport {
-    fn is_secure(self) -> bool {
+    pub(super) fn is_secure(self) -> bool {
         matches!(self, Self::Https | Self::HttpsViaTrustedProxy)
     }
 }

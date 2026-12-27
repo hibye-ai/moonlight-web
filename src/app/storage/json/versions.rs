@@ -8,11 +8,15 @@ use serde_json::Value;
 
 use crate::app::user::RoleType;
 
-// Those version don't follow the release tags and are just arbitrary
+// Data format versions are independent of product releases.
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "version")]
 pub enum Json {
+    // Older V3 readers skip unknown fields. Mark any snapshot containing a
+    // factor so they reject it before authenticating anyone with only a password.
+    #[serde(rename = "4")]
+    V4(V3),
     #[serde(rename = "3")]
     V3(V3),
     #[serde(rename = "2")]
@@ -21,9 +25,28 @@ pub enum Json {
     V1(V1),
 }
 
+impl Json {
+    pub(super) fn snapshot(data: V3) -> Self {
+        if data.has_factors() {
+            Self::V4(data)
+        } else {
+            Self::V3(data)
+        }
+    }
+}
+
+impl V3 {
+    fn has_factors(&self) -> bool {
+        self.users.values().any(|user| user.second_factor.is_some())
+    }
+}
+
 // -- V1
 
+// An untagged fallback must never accept a broken versioned account file as
+// a legacy, host-only installation with no accounts.
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct V1 {
     hosts: Vec<V1Host>,
 }
@@ -182,6 +205,7 @@ fn migrate_v2_to_v3(old: V2) -> V3 {
                 (
                     id,
                     V3User {
+                        second_factor: None,
                         client_unique_id: user.client_unique_id,
                         name: user.name,
                         password: user.password,
@@ -245,6 +269,8 @@ pub struct V3 {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct V3User {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_factor: Option<crate::app::second_factor::SecondFactor>,
     pub role_id: u32,
     pub name: String,
     pub password: Option<V2UserPassword>,
@@ -301,6 +327,10 @@ pub fn migrate_to_latest(json: Json) -> Result<V3, anyhow::Error> {
     match json {
         Json::V1(v1) => Ok(migrate_v2_to_v3(migrate_v1_to_v2(v1))),
         Json::V2(v2) => Ok(migrate_v2_to_v3(v2)),
-        Json::V3(v3) => Ok(v3),
+        Json::V3(data) if !data.has_factors() => Ok(data),
+        Json::V4(data) if data.has_factors() => Ok(data),
+        Json::V3(_) | Json::V4(_) => {
+            anyhow::bail!("Account format does not match authenticator state")
+        }
     }
 }

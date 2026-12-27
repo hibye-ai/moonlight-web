@@ -119,7 +119,12 @@ thiserror.workspace = true
 async-trait.workspace = true
 hex.workspace = true
 sha2 = "0.10.9"
+totp-rs = { version = "6.0.0", default-features = false, features = ["std", "qr", "zeroize"] }
+zeroize = { version = "1", features = ["derive"] }
 rustls = { version = "0.23.37", default-features = false, features = ["std", "ring"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_System_Console"] }

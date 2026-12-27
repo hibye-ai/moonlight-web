@@ -278,6 +278,10 @@ pub struct WebServerConfig {
     pub allow_insecure_http_login: bool,
     #[serde(default = "default_session_cookie_expiration")]
     pub session_cookie_expiration: Duration,
+    /// Maximum time between authenticated requests, including live stream checks.
+    /// Zero disables the idle limit. The absolute session expiry always applies.
+    #[serde(default = "default_session_idle_timeout_seconds")]
+    pub session_idle_timeout_seconds: u64,
     pub first_login_create_admin: bool,
     pub first_login_assign_global_hosts: bool,
     pub default_user_id: Option<u32>,
@@ -316,6 +320,7 @@ impl Default for WebServerConfig {
             session_cookie_secure: default_session_cookie_secure(),
             allow_insecure_http_login: false,
             session_cookie_expiration: default_session_cookie_expiration(),
+            session_idle_timeout_seconds: default_session_idle_timeout_seconds(),
             first_login_create_admin: true,
             first_login_assign_global_hosts: true,
             default_user_id: None,
@@ -331,6 +336,9 @@ fn default_bind_address() -> SocketAddr {
 }
 fn default_session_cookie_secure() -> bool {
     false
+}
+fn default_session_idle_timeout_seconds() -> u64 {
+    30 * 60
 }
 fn default_session_cookie_expiration() -> Duration {
     const DAY_SECONDS: u64 = 24 * 60 * 60;

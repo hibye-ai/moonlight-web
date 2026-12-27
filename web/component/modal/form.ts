@@ -42,6 +42,10 @@ export abstract class FormModal<Output> implements Component, Modal<Output | nul
         return true
     }
 
+    // A closed form can remain mounted during the visibility transition. Clear
+    // sensitive fields synchronously, after submit() has captured its result.
+    protected clearSensitiveFields(): void {}
+
     abstract reset(): void
     abstract submit(): Output | null
 
@@ -61,6 +65,7 @@ export abstract class FormModal<Output> implements Component, Modal<Output | nul
         parent.appendChild(this.formElement)
     }
     unmount(parent: Element): void {
+        this.clearSensitiveFields()
         // The element can already be detached when the modal was replaced while a
         // successor had mounted; removing it again would throw and abort the cleanup.
         if (this.formElement.parentElement == parent) {
@@ -84,9 +89,12 @@ export abstract class FormModal<Output> implements Component, Modal<Output | nul
                     return
                 }
                 settled = true
+                this.clearSensitiveFields()
                 resolve(output)
             }
 
+            // A page in the back/forward cache keeps its live DOM.
+            window.addEventListener("pagehide", () => this.clearSensitiveFields(), { signal: abortController.signal })
             this.formElement.addEventListener("submit", event => {
                 const output = this.submit()
 

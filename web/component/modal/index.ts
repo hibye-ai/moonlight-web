@@ -148,6 +148,7 @@ export async function showModal<Output>(modal: Modal<Output> | null): Promise<Ou
     if (!modal) {
         // Closing the last modal returns focus to whatever opened it.
         document.removeEventListener("keydown", onModalKeyDown, true)
+        previousModal?.unmount(modalParent)
         previousModal = null
         restoreFocus()
         return null
@@ -174,10 +175,11 @@ export async function showModal<Output>(modal: Modal<Output> | null): Promise<Ou
 
     const output = await modal.onFinish(abortController.signal)
 
-    modalBackground?.classList.add("modal-disabled")
-    document.documentElement.classList.remove("modal-open")
     abortController.abort()
+    // A replaced form may resolve after its successor has already mounted.
     if (modalAbort === abortController) {
+        modalBackground?.classList.add("modal-disabled")
+        document.documentElement.classList.remove("modal-open")
         modalAbort = null
         document.removeEventListener("keydown", onModalKeyDown, true)
         restoreFocus()
@@ -220,6 +222,12 @@ class PromptModal extends FormModal<string> {
         }
     }
 
+    protected override clearSensitiveFields(): void {
+        if (this.textInput.type === "password") {
+            this.textInput.defaultValue = ""
+            this.reset()
+        }
+    }
     reset(): void {
         this.textInput.value = ""
     }

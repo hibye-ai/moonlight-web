@@ -30,6 +30,7 @@ export class ApiUserPasswordPrompt extends FormModal<UserAuth> {
     private name: InputComponent
     private password: InputComponent
     private passwordConfirm: InputComponent | null = null
+    private fileRead = 0
     private passwordFile: InputComponent | null = null
 
     constructor(options?: LoginModalOptions) {
@@ -87,6 +88,7 @@ export class ApiUserPasswordPrompt extends FormModal<UserAuth> {
             this.passwordConfirm.addInputListener(clearError)
         } else {
             this.passwordFile = new InputComponent("ml-api-password-file", "file", i.passwordAsFile, { accept: ".txt" })
+            this.password.addInputListener(() => { this.fileRead++ })
             this.passwordFile.addChangeListener(this.setFilePassword.bind(this))
         }
     }
@@ -107,6 +109,7 @@ export class ApiUserPasswordPrompt extends FormModal<UserAuth> {
     }
 
     private async setFilePassword(event: ComponentEvent<InputComponent>) {
+        const read = ++this.fileRead
         const files = event.component.getFiles()
         if (!files) {
             return
@@ -117,6 +120,8 @@ export class ApiUserPasswordPrompt extends FormModal<UserAuth> {
             return
         }
         const text = await file.text()
+        // Ignore late reads after the modal closed or another input won.
+        if (read !== this.fileRead) return
 
         // Remove carriage return and new line
         const password = text
@@ -126,7 +131,12 @@ export class ApiUserPasswordPrompt extends FormModal<UserAuth> {
         this.password.setValue(password)
     }
 
+    protected override clearSensitiveFields(): void {
+        this.reset()
+    }
+
     reset(): void {
+        this.fileRead++
         this.name.reset()
         this.password.reset()
         this.passwordConfirm?.reset()
@@ -178,18 +188,7 @@ export class ApiUserPasswordPrompt extends FormModal<UserAuth> {
                 this.name.focus()
             }
         }))
-        const abortController = new AbortController()
-        abort.addEventListener("abort", abortController.abort.bind(abortController))
-
-        return new Promise((resolve, reject) => {
-            super.onFinish(abortController.signal).then((data) => {
-                abortController.abort()
-                resolve(data)
-            }, (data) => {
-                abortController.abort()
-                reject(data)
-            })
-        })
+        return super.onFinish(abort)
     }
 
     mount(parent: Element): void {

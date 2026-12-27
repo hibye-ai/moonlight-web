@@ -33,6 +33,7 @@ use crate::app::{
     host::HostId,
     password::StoragePassword,
     role::RoleId,
+    second_factor::{FactorChange, SecondFactor},
     storage::{
         CredentialPin, CredentialVersion, Either, IdentityEpoch, Storage, StorageHost,
         StorageHostAdd, StorageHostCache, StorageHostModify, StorageHostPairInfo,
@@ -57,6 +58,7 @@ pub struct JsonStorage {
     file: PathBuf,
     store_sender: Sender<StoreRequest>,
     session_expiration_checker: JoinHandle<()>,
+    idle_timeout: Duration,
     // IMPORTANT: only lock those mutexes in descending order to prevent deadlocks
     users: RwLock<HashMap<u32, RwLock<V3User>>>,
     hosts: RwLock<HashMap<u32, RwLock<V2Host>>>,
@@ -120,12 +122,26 @@ impl Drop for JsonStorage {
 
 struct Session {
     created_at: Instant,
+    last_seen: Instant,
     expiration: Duration,
     user_id: u32,
     /// Credential generation the session was issued under (AR-01).
     credential_version: u64,
     /// Identity-snapshot epoch the session was issued in (AR-01).
     identity_epoch: IdentityEpoch,
+}
+
+impl Session {
+    fn remaining(&self, now: Instant, idle_timeout: Duration) -> Duration {
+        let absolute = self
+            .expiration
+            .saturating_sub(now.saturating_duration_since(self.created_at));
+        if idle_timeout.is_zero() {
+            absolute
+        } else {
+            absolute.min(idle_timeout.saturating_sub(now.saturating_duration_since(self.last_seen)))
+        }
+    }
 }
 
 fn path_with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -167,17 +183,47 @@ async fn create_private_temp_file(temp_path: &Path) -> Result<fs::File, std::io:
     }
 }
 
-#[cfg(unix)]
-async fn restrict_to_owner(path: &Path) -> Result<(), std::io::Error> {
-    use std::os::unix::fs::PermissionsExt;
-
-    fs::set_permissions(path, std::fs::Permissions::from_mode(PRIVATE_FILE_MODE)).await
+// Handle the file opened by this process, never follow a sibling symlink or
+// change permissions through a second link. Older installations wrote mode 0644.
+async fn open_private_file(path: &Path) -> std::io::Result<Option<fs::File>> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = match options.open(path).await {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let meta = file.metadata().await?;
+    if !meta.is_file() {
+        return Err(std::io::Error::other("expected a regular storage file"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if meta.nlink() != 1 {
+            return Err(std::io::Error::other("expected a single storage file link"));
+        }
+        let mode = meta.permissions().mode() & 0o7777;
+        let restricted = mode & PRIVATE_FILE_MODE;
+        if mode != restricted {
+            file.set_permissions(std::fs::Permissions::from_mode(restricted))
+                .await?;
+        }
+    }
+    Ok(Some(file))
 }
 
-#[cfg(not(unix))]
-async fn restrict_to_owner(_path: &Path) -> Result<(), std::io::Error> {
-    // Windows inherits the private ACL of the containing directory.
-    Ok(())
+async fn update_backup(mut source: fs::File, path: &Path) -> std::io::Result<()> {
+    // Copy into a *new* 0600 file. A previous .bak is never opened for writing.
+    let temp_path = path_with_suffix(path, ".tmp");
+    let mut temp = create_private_temp_file(&temp_path).await?;
+    tokio::io::copy(&mut source, &mut temp).await?;
+    temp.flush().await?;
+    temp.sync_all().await?;
+    drop(temp);
+    fs::rename(temp_path, path).await
 }
 
 async fn atomic_replace_file(path: &Path, contents: &str) -> Result<(), std::io::Error> {
@@ -192,33 +238,13 @@ async fn atomic_replace_file(path: &Path, contents: &str) -> Result<(), std::io:
         temp.sync_all().await?;
     }
 
-    match fs::metadata(path).await {
-        Ok(_) => {
-            if let Err(err) = fs::copy(path, &backup_path).await {
-                warn!(
-                    "Failed to update JSON storage backup {}: {err}",
-                    backup_path.display()
-                );
-            } else {
-                // fs::copy keeps the source mode, which may predate this fix.
-                if let Err(err) = restrict_to_owner(&backup_path).await {
-                    warn!(
-                        "Failed to restrict JSON storage backup {}: {err}",
-                        backup_path.display()
-                    );
-                }
-                if let Ok(backup) = fs::File::open(&backup_path).await
-                    && let Err(err) = backup.sync_all().await
-                {
-                    warn!(
-                        "Failed to sync JSON storage backup {}: {err}",
-                        backup_path.display()
-                    );
-                }
-            }
-        }
-        Err(err) if err.kind() == ErrorKind::NotFound => {}
-        Err(err) => return Err(err),
+    if let Some(source) = open_private_file(path).await?
+        && let Err(err) = update_backup(source, &backup_path).await
+    {
+        warn!(
+            "Failed to update JSON storage backup {}: {err}",
+            backup_path.display()
+        );
     }
 
     // Atomic on the same filesystem. The temp file is deliberately a sibling of the target.
@@ -256,9 +282,9 @@ async fn atomic_replace_staged_file(path: &Path, contents: &str) -> Result<(), s
     drop(temp);
 
     let backup_ready = async {
-        let previous = fs::read(path).await?;
+        let mut previous = open_private_file(path).await?.ok_or(ErrorKind::NotFound)?;
         let mut backup = create_private_temp_file(&backup_temp_path).await?;
-        backup.write_all(&previous).await?;
+        tokio::io::copy(&mut previous, &mut backup).await?;
         backup.flush().await?;
         backup.sync_all().await
     }
@@ -301,9 +327,15 @@ async fn atomic_replace_staged_file(path: &Path, contents: &str) -> Result<(), s
 }
 
 impl JsonStorage {
-    pub async fn load(
+    #[cfg(test)]
+    pub async fn load(file: PathBuf, interval: Duration) -> Result<Arc<Self>, anyhow::Error> {
+        Self::load_with_idle_timeout(file, interval, Duration::from_secs(1800)).await
+    }
+
+    pub async fn load_with_idle_timeout(
         file: PathBuf,
         session_expiration_check_interval: Duration,
+        idle_timeout: Duration,
     ) -> Result<Arc<Self>, anyhow::Error> {
         let (store_sender, store_receiver) = mpsc::channel(1);
 
@@ -314,7 +346,7 @@ impl JsonStorage {
                 Ok(value) => value,
                 Err(err) => {
                     error!(
-                        "Failed to initialize session expiration checker: {err:?}. All sessions will last forever!"
+                        "Failed to initialize session expiration checker: {err:?}. Expired sessions will be removed on access."
                     );
                     return;
                 }
@@ -327,11 +359,7 @@ impl JsonStorage {
                 let mut sessions = this.sessions.write().await;
 
                 let now = Instant::now();
-                sessions.retain(|_, session| {
-                    let current_session_length = now - session.created_at;
-
-                    current_session_length < session.expiration
-                });
+                sessions.retain(|_, session| !session.remaining(now, this.idle_timeout).is_zero());
             }
         });
 
@@ -339,6 +367,7 @@ impl JsonStorage {
             file,
             store_sender,
             session_expiration_checker,
+            idle_timeout,
             hosts: Default::default(),
             users: Default::default(),
             roles: Default::default(),
@@ -353,7 +382,7 @@ impl JsonStorage {
 
         if this_sender.send(this.clone()).is_err() {
             error!(
-                "Failed to send values to session expiration checker. All sessions will last forever!"
+                "Failed to send values to session expiration checker. Expired sessions will be removed on access."
             );
         }
 
@@ -471,10 +500,12 @@ impl JsonStorage {
 
         let mut sessions = self.sessions.write().await;
 
+        let now = Instant::now();
         sessions.insert(
             token,
             Session {
-                created_at: Instant::now(),
+                created_at: now,
+                last_seen: now,
                 expiration,
                 user_id: user_id.0,
                 credential_version: current,
@@ -486,15 +517,20 @@ impl JsonStorage {
     }
 
     async fn load_internal(&self) -> Result<(), anyhow::Error> {
-        let text = match fs::read_to_string(&self.file).await {
-            Ok(text) => text,
-            Err(err) if err.kind() == ErrorKind::NotFound => {
-                return Ok(());
+        use tokio::io::AsyncReadExt;
+        let backup_exists = open_private_file(&path_with_suffix(&self.file, ".bak"))
+            .await?
+            .is_some();
+        let Some(mut file) = open_private_file(&self.file).await? else {
+            if backup_exists {
+                return Err(anyhow!(
+                    "Missing primary data file. Restore it before starting the server"
+                ));
             }
-            Err(err) => {
-                return Err(anyhow!("Failed to read data: {err:?}"));
-            }
+            return Ok(());
         };
+        let mut text = String::new();
+        file.read_to_string(&mut text).await?;
 
         let json = match serde_json::from_str::<Json>(&text) {
             Ok(value) => value,
@@ -511,6 +547,14 @@ impl JsonStorage {
         };
 
         let data = migrate_to_latest(json)?;
+        if data.users.values().any(|u| {
+            matches!(u.second_factor, Some(SecondFactor::LocalOnly))
+                || (u.second_factor.is_some() && u.password.is_none())
+        }) {
+            return Err(anyhow!(
+                "Missing local authenticator or password. Recover the private account file before starting"
+            ));
+        }
 
         // AR-01: the persisted counters are a high-water mark, but a file written by
         // an older build (or hand-edited) may hold a generation or id above them.
@@ -566,7 +610,7 @@ impl JsonStorage {
 
         Ok(())
     }
-    async fn snapshot_json(&self) -> Json {
+    async fn snapshot_data(&self) -> V3 {
         let users = self.users.read().await;
         let hosts = self.hosts.read().await;
         let roles = self.roles.read().await;
@@ -586,19 +630,19 @@ impl JsonStorage {
             roles_json.insert(*key, value.read().await.clone());
         }
 
-        Json::V3(V3 {
+        V3 {
             users: users_json,
             hosts: hosts_json,
             roles: roles_json,
             identity_epoch: self.identity_epoch.load(AtomicOrdering::Acquire),
             next_credential_version: self.next_credential_version.load(AtomicOrdering::Acquire),
             next_user_id: self.next_user_id.load(AtomicOrdering::Acquire),
-        })
+        }
     }
 
     async fn store(&self) -> Result<(), String> {
         let _store_guard = self.store_lock.lock().await;
-        let json = self.snapshot_json().await;
+        let json = Json::snapshot(self.snapshot_data().await);
 
         let text = serde_json::to_string_pretty(&json)
             .map_err(|err| format!("failed to serialize data to json: {err:?}"))?;
@@ -612,7 +656,7 @@ impl JsonStorage {
     /// guards while Tokio filesystem work can still commit the candidate.
     async fn remove_role_committed(&self, role_id: RoleId) -> Result<(), AppError> {
         // Serialize with the writer and restore, then hold the complete identity
-        // snapshot in the same lock order as snapshot_json/import_backup.
+        // snapshot in the same lock order as snapshot_data/import_backup.
         let _store_guard = self.store_lock.lock().await;
         let mut users = self.users.write().await;
         let mut hosts = self.hosts.write().await;
@@ -669,7 +713,7 @@ impl JsonStorage {
 
         // Nothing live is changed until the candidate is durable. In particular,
         // failed persistence cannot revoke sessions or globalize private hosts.
-        let text = serde_json::to_string_pretty(&Json::V3(data.clone()))
+        let text = serde_json::to_string_pretty(&Json::snapshot(data.clone()))
             .map_err(|_| AppError::StorageUnavailable)?;
         atomic_replace_staged_file(&self.file, &text).await?;
 
@@ -726,6 +770,31 @@ impl JsonStorage {
         let mut roles = self.roles.write().await;
         let mut sessions = self.sessions.write().await;
 
+        // Admin backups can neither install nor roll back an authenticator. Keep
+        // the live secret, anti-replay counter and unused recovery codes, including
+        // for snapshots taken before registration. Do this under the writer lock.
+        for (id, incoming) in &data.users {
+            if let Some(factor) = &incoming.second_factor {
+                if !matches!(factor, SecondFactor::LocalOnly) {
+                    return Err(AppError::BadRequest);
+                }
+                let current = users.get(id).ok_or(AppError::BadRequest)?.read().await;
+                if current.second_factor.is_none() {
+                    return Err(AppError::BadRequest);
+                }
+            }
+        }
+        for (id, current) in users.iter() {
+            let current = current.read().await;
+            if let Some(factor) = &current.second_factor {
+                let incoming = data.users.get_mut(id).ok_or(AppError::BadRequest)?;
+                if current.name != incoming.name || incoming.password.is_none() {
+                    return Err(AppError::BadRequest);
+                }
+                incoming.second_factor = Some(factor.clone());
+            }
+        }
+
         // AR-01: the restored snapshot must not be able to re-introduce a
         // generation or an id that this store has already used. Every account gets
         // a freshly allocated generation (never the backup's own value + 1, which is
@@ -776,7 +845,7 @@ impl JsonStorage {
         data.next_credential_version = next_version;
         data.next_user_id = next_user_id;
 
-        let text = serde_json::to_string_pretty(&Json::V3(data.clone()))
+        let text = serde_json::to_string_pretty(&Json::snapshot(data.clone()))
             .map_err(|_| AppError::StorageUnavailable)?;
 
         // Nothing live has changed yet. If this write fails, both disk and live
@@ -924,6 +993,10 @@ fn user_from_json(user_id: UserId, user: &V3User) -> StorageUser {
         role_id: RoleId(user.role_id),
         client_unique_id: user.client_unique_id.clone(),
         credential_version: CredentialVersion(user.credential_version),
+        recovery_codes_left: user
+            .second_factor
+            .as_ref()
+            .map(SecondFactor::recovery_count),
     }
 }
 
@@ -1232,8 +1305,37 @@ impl Storage for JsonStorage {
         let out = join_all(futures).await;
         Ok(Either::Right(out))
     }
+    #[cfg(test)]
     async fn has_users(&self) -> Result<bool, AppError> {
         Ok(!self.users.read().await.is_empty())
+    }
+    async fn change_factor(
+        &self,
+        user_id: UserId,
+        pin: CredentialPin,
+        change: FactorChange,
+    ) -> Result<(), AppError> {
+        self.mutate(Mutation::ChangeFactor {
+            user_id,
+            pin,
+            change,
+        })
+        .await
+        .map_err(|err| match err {
+            // Do not include raw filesystem errors in login or enrollment responses.
+            AppError::Io(source) => {
+                error!("Unable to persist second-factor change: {source}");
+                AppError::StorageUnavailable
+            }
+            other => other,
+        })?
+        .into_done()
+    }
+
+    async fn bootstrap_available(&self) -> bool {
+        // The allocator is monotonic across deletions, migrations and restores.
+        let users = self.users.read().await;
+        users.is_empty() && self.next_user_id.load(AtomicOrdering::Acquire) == 0
     }
     async fn add_first_user(&self, user: StorageUserAdd) -> Result<StorageUser, AppError> {
         // MW-16: the empty-store check and the insert share one critical section.
@@ -1292,61 +1394,36 @@ impl Storage for JsonStorage {
         &self,
         session: SessionToken,
     ) -> Result<(UserId, Option<StorageUser>), AppError> {
-        // Lock order is users -> sessions, matching the documented descending
-        // order in `JsonStorage`.
+        // Read the id first and drop the session lock before locking the user.
+        // The final validation and activity refresh share a single write lock.
         let users = self.users.read().await;
-        let sessions = self.sessions.read().await;
-
-        let entry = match sessions.get(&session) {
-            Some(entry) => entry,
-            None => return Err(AppError::SessionTokenNotFound),
-        };
-
-        // MW-15: expiry is enforced on every authentication, not only by the
-        // periodic sweeper (which now just reclaims memory).
-        let age = Instant::now().saturating_duration_since(entry.created_at);
-        let expired = age >= entry.expiration;
-        let user_id = UserId(entry.user_id);
-
-        if expired {
-            drop(sessions);
-            drop(users);
-            self.sessions.write().await.remove(&session);
-            return Err(AppError::SessionTokenNotFound);
-        }
-
-        // MW-01: the account must still exist at authorization time. Deleting a
-        // user (directly or through a role cascade) revokes its sessions, and this
-        // re-check keeps the decision tied to the current identity store.
-        let user = match users.get(&entry.user_id) {
-            Some(user_lock) => {
-                let user = user_lock.read().await;
-                Some(user_from_json(user_id, &user))
-            }
+        let user_id = self
+            .sessions
+            .read()
+            .await
+            .get(&session)
+            .map(|entry| UserId(entry.user_id))
+            .ok_or(AppError::SessionTokenNotFound)?;
+        let user = match users.get(&user_id.0) {
+            Some(user) => Some(user.read().await),
             None => None,
         };
-
-        // AR-01: a session is only valid for the credential generation it was
-        // issued under. This is what makes a session minted from a pre-rotation
-        // credential check harmless: it is born unusable.
-        let session_is_current = user.as_ref().is_some_and(|user| {
-            user.credential_version == CredentialVersion(entry.credential_version)
-        });
-        // AR-01/AR-02: and only within the identity incarnation it was issued in, so
-        // a token cannot survive a restore that reinstated an older snapshot.
-        let session_is_current = session_is_current
-            && entry.identity_epoch == self.identity_epoch.load(AtomicOrdering::Acquire);
-        let user = if session_is_current { user } else { None };
-        drop(sessions);
-        drop(users);
-
-        match user {
-            Some(user) => Ok((user_id, Some(user))),
-            None => {
-                let mut sessions = self.sessions.write().await;
-                sessions.retain(|_, entry| entry.user_id != user_id.0);
-                Err(AppError::SessionTokenNotFound)
-            }
+        let mut sessions = self.sessions.write().await;
+        let entry = sessions
+            .get_mut(&session)
+            .ok_or(AppError::SessionTokenNotFound)?;
+        let now = Instant::now();
+        if let Some(user) = user
+            && entry.user_id == user_id.0
+            && user.credential_version == entry.credential_version
+            && entry.identity_epoch == self.identity_epoch.load(AtomicOrdering::Acquire)
+            && !entry.remaining(now, self.idle_timeout).is_zero()
+        {
+            entry.last_seen = now;
+            Ok((user_id, Some(user_from_json(user_id, &user))))
+        } else {
+            sessions.remove(&session);
+            Err(AppError::SessionTokenNotFound)
         }
     }
 
@@ -1357,14 +1434,15 @@ impl Storage for JsonStorage {
             .iter()
             .filter_map(|(token, session)| {
                 let age = now.saturating_duration_since(session.created_at);
-                if age >= session.expiration {
+                let remaining = session.remaining(now, self.idle_timeout);
+                if remaining.is_zero() {
                     return None;
                 }
                 Some(StorageSessionInfo {
                     id: token.fingerprint(),
                     user_id: UserId(session.user_id),
                     age_seconds: age.as_secs(),
-                    expires_in_seconds: session.expiration.saturating_sub(age).as_secs(),
+                    expires_in_seconds: remaining.as_secs(),
                 })
             })
             .collect::<Vec<_>>();
@@ -1385,7 +1463,15 @@ impl Storage for JsonStorage {
     }
 
     async fn export_backup(&self) -> Result<serde_json::Value, AppError> {
-        serde_json::to_value(self.snapshot_json().await).map_err(|_| AppError::BadRequest)
+        let mut data = self.snapshot_data().await;
+        for user in data
+            .users
+            .values_mut()
+            .filter(|u| u.second_factor.is_some())
+        {
+            user.second_factor = Some(SecondFactor::LocalOnly);
+        }
+        serde_json::to_value(Json::snapshot(data)).map_err(|_| AppError::BadRequest)
     }
 
     async fn import_backup(&self, value: serde_json::Value) -> Result<(), AppError> {

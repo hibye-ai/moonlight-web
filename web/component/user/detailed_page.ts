@@ -56,7 +56,8 @@ export class DetailedUserPage implements Component {
         this.name.setEnabled(false)
         this.name.mount(this.formRoot)
 
-        this.password = new InputComponent("userPassword", "text", i.password, {
+        this.password = new InputComponent("userPassword", "password", i.password, {
+            autocomplete: "new-password",
             placeholer: i.newPassword,
             formRequired: true,
             hasEnableCheckbox: true
@@ -118,7 +119,12 @@ export class DetailedUserPage implements Component {
             client_unique_id: this.clientUniqueId.getValue()
         };
 
-        await apiPatchUser(this.api, request)
+        this.clearPassword()
+        try {
+            await apiPatchUser(this.api, request)
+        } finally {
+            request.password = null
+        }
     }
 
     private async delete() {
@@ -138,10 +144,18 @@ export class DetailedUserPage implements Component {
         return this.id
     }
 
+    private clearPassword = () => {
+        this.password.reset()
+        this.password.setEnabled(false)
+    }
+
     mount(parent: HTMLElement): void {
+        window.addEventListener("pagehide", this.clearPassword)
         parent.appendChild(this.formRoot)
     }
     unmount(parent: HTMLElement): void {
+        window.removeEventListener("pagehide", this.clearPassword)
+        this.clearPassword()
         parent.removeChild(this.formRoot)
     }
 }

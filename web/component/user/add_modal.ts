@@ -29,7 +29,8 @@ export class AddUserModal extends FormModal<PostUserRequest> {
         })
         this.name.mount(this.modalRoot)
 
-        this.defaultPassword = new InputComponent("userPassword", "text", i.defaultPassword, {
+        this.defaultPassword = new InputComponent("userPassword", "password", i.defaultPassword, {
+            autocomplete: "new-password",
             formRequired: true
         })
         this.defaultPassword.mount(this.modalRoot)
@@ -57,6 +58,10 @@ export class AddUserModal extends FormModal<PostUserRequest> {
 
     mountForm(form: HTMLFormElement): void {
         form.appendChild(this.modalRoot)
+    }
+
+    protected override clearSensitiveFields(): void {
+        this.defaultPassword.reset()
     }
 
     reset(): void {

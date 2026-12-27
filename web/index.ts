@@ -86,6 +86,7 @@ class MainApp implements Component {
     private hostAddButton: HTMLButtonElement
     private refreshButton: HTMLButtonElement
     private hostSettingsButton: HTMLButtonElement
+    private secondFactorButton: HTMLButtonElement
     private saveRoleDefaultsButton: HTMLButtonElement
 
     // Different submenus
@@ -135,6 +136,21 @@ class MainApp implements Component {
         this.hostSettingsButton.addEventListener("click", () => {
             const hostId = this.gameList?.getHostId() ?? null
             this.setCurrentDisplay("settings", hostId != null ? { hostId } : null)
+        })
+
+        const factorLabel = getCurrentLanguage() === "ko-KR" ? "2단계 인증" : "Two-step verification"
+        this.secondFactorButton = makeActionButton("shield", factorLabel, "ghost")
+        this.secondFactorButton.setAttribute("aria-label", factorLabel)
+        this.secondFactorButton.addEventListener("click", async () => {
+            this.secondFactorButton.disabled = true
+            try {
+                const { manageSecondFactor } = await import("./component/second_factor.js")
+                await manageSecondFactor(this.api)
+            } catch {
+                showNotification(getCurrentLanguage() === "ko-KR" ? "인증 설정을 불러오지 못했습니다." : "Could not load verification settings.")
+            } finally {
+                this.secondFactorButton.disabled = false
+            }
         })
 
         this.saveRoleDefaultsButton = makeActionButton("save", I.settings.saveRoleDefaults)
@@ -426,6 +442,9 @@ class MainApp implements Component {
             this.shell.setHeader({ eyebrow, title: I.index.settingsTitle, subtitle })
             if (scope.hostId != null) {
                 this.shell.actions.appendChild(this.backButton)
+            }
+            if (scope.hostId == null) {
+                this.shell.actions.appendChild(this.secondFactorButton)
             }
             if (this.user?.role == "Admin" && scope.hostId == null) {
                 this.shell.actions.appendChild(this.saveRoleDefaultsButton)

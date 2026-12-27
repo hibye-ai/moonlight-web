@@ -20,13 +20,19 @@ pub mod json;
 
 pub async fn create_storage(
     config: StorageConfig,
+    idle_timeout: Duration,
 ) -> Result<Arc<dyn Storage + Send + Sync>, anyhow::Error> {
     match config {
         StorageConfig::Json {
             path,
             session_expiration_check_interval,
         } => {
-            let storage = JsonStorage::load(path.into(), session_expiration_check_interval).await?;
+            let storage = JsonStorage::load_with_idle_timeout(
+                path.into(),
+                session_expiration_check_interval,
+                idle_timeout,
+            )
+            .await?;
 
             Ok(storage)
         }
@@ -98,6 +104,7 @@ pub struct StorageUser {
     pub client_unique_id: String,
     /// See [`CredentialVersion`].
     pub credential_version: CredentialVersion,
+    pub recovery_codes_left: Option<usize>,
 }
 #[derive(Clone)]
 pub struct StorageUserAdd {
@@ -276,12 +283,22 @@ pub trait Storage {
     /// The returned tuple can contain a Vec<UserId> or Vec<StorageUser> if the Storage thinks it's more efficient to query all data directly
     async fn list_users(&self) -> Result<Either<Vec<UserId>, Vec<StorageUser>>, AppError>;
     /// Returns whether at least one user currently exists in storage.
+    #[cfg(test)]
     async fn has_users(&self) -> Result<bool, AppError> {
         Ok(match self.list_users().await? {
             Either::Left(ids) => !ids.is_empty(),
             Either::Right(users) => !users.is_empty(),
         })
     }
+    /// True only before any user has been provisioned on this store.
+    async fn bootstrap_available(&self) -> bool;
+
+    async fn change_factor(
+        &self,
+        user_id: UserId,
+        pin: CredentialPin,
+        change: super::second_factor::FactorChange,
+    ) -> Result<(), AppError>;
     /// Atomically provisions the first user.
     ///
     /// Returns [`AppError::FirstUserAlreadyExists`] when any user already exists,

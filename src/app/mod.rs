@@ -36,6 +36,7 @@ pub mod auth;
 pub mod host;
 pub mod password;
 pub mod role;
+pub(crate) mod second_factor;
 pub mod storage;
 pub mod user;
 
@@ -256,6 +257,7 @@ struct AppInner {
     login_admission: LoginAdmission,
     /// Bounds how many PBKDF2 verifications occupy the blocking pool (MW-23).
     password_checks: PasswordCheckLimiter,
+    pending_setups: second_factor::PendingSetups,
     /// Test-only credential-check boundary gate (AR-01). Compiled out in production.
     #[cfg(test)]
     credential_check_gate: CredentialCheckGate,
@@ -270,13 +272,18 @@ pub struct App {
 impl App {
     pub async fn new(config: Config) -> Result<Self, anyhow::Error> {
         let app = AppInner {
-            storage: create_storage(config.data_storage.clone()).await?,
+            storage: create_storage(
+                config.data_storage.clone(),
+                std::time::Duration::from_secs(config.web_server.session_idle_timeout_seconds),
+            )
+            .await?,
             config,
             app_image_cache: Default::default(),
             maintenance: Default::default(),
             identity_epoch: AtomicU64::new(0),
             login_admission: LoginAdmission::new(),
             password_checks: PasswordCheckLimiter::new(),
+            pending_setups: Default::default(),
             #[cfg(test)]
             credential_check_gate: CredentialCheckGate::default(),
         };
@@ -284,6 +291,11 @@ impl App {
         Ok(Self {
             inner: Arc::new(app),
         })
+    }
+
+    pub async fn bootstrap_available(&self) -> bool {
+        self.config().web_server.first_login_create_admin
+            && self.inner.storage.bootstrap_available().await
     }
 
     fn new_ref(&self) -> AppRef {
@@ -301,6 +313,7 @@ impl App {
         &self.inner.login_admission
     }
 
+    #[cfg(test)]
     pub async fn has_users(&self) -> Result<bool, AppError> {
         self.inner.storage.has_users().await
     }
@@ -321,6 +334,12 @@ impl App {
     ) -> Result<AuthenticatedUser, AppError> {
         if !self.config().web_server.first_login_create_admin {
             return Err(AppError::FirstLoginCreateAdminNotSet);
+        }
+
+        // Skip the extra password hash on initialized installations. The writer
+        // checks this again in the same transaction as the first insert.
+        if !self.bootstrap_available().await {
+            return Err(AppError::FirstUserAlreadyExists);
         }
 
         let admin_role = self.admin_role().await?;
@@ -566,6 +585,7 @@ impl App {
     }
 
     pub async fn delete_session(&self, session: SessionToken) -> Result<(), AppError> {
+        self.cancel_setup(session, None).await;
         self.inner.storage.remove_session_token(session).await
     }
 

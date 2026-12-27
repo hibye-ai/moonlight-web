@@ -184,6 +184,12 @@ async fn astra_legacy_rehash_must_keep_other_sessions() {
     .expect("test fixture operation must succeed");
     let kept = app.user_by_auth(UserAuth::Session(previous)).await.is_ok();
     eprintln!("ASTRA_LEGACY_REHASH previous_session_valid={kept}");
+    // Rehash schedules a background write. Drain it before deleting the fixture.
+    app.inner
+        .storage
+        .persist()
+        .await
+        .expect("flush legacy rehash");
     fs::remove_dir_all(dir)
         .await
         .expect("test fixture operation must succeed");

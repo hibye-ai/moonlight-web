@@ -18,9 +18,12 @@ pub struct ConfigJs {
     pub path_prefix: String,
 }
 
-#[derive(Serialize, Deserialize, Debug, TS, Clone)]
+#[derive(Serialize, Deserialize, TS, Clone)]
 #[ts(export, export_to = EXPORT_PATH)]
 pub struct PostLoginRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub second_factor: Option<String>,
     pub name: String,
     pub password: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
