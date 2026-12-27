@@ -18,6 +18,7 @@ use moonlight_common::{
 use crate::app::{
     AppError, AppInner, AppRef, MoonlightClient,
     storage::{StorageHost, StorageHostModify, StorageHostPairInfo},
+    stream_cleanup::StreamTarget,
     user::{AuthenticatedUser, RoleType, UserId},
 };
 
@@ -158,7 +159,22 @@ impl Host {
         let user_unique_id = user.host_unique_id().await?;
         let host_data = self.storage_host(app).await?;
 
-        // TODO: put this globally somewhere and retrieve it?
+        let pending = host_data
+            .pair_info
+            .as_ref()
+            .and_then(|pair| app.stream_cleanup.pending(pair));
+        let host = Self::client(host_data, user_unique_id).await?;
+        if let Some(pending) = pending {
+            // Paired clients already refreshed serverinfo in set_identity.
+            pending.observe(&host.server_info().await?);
+        }
+        Ok(f(self, &host).await)
+    }
+
+    pub(super) async fn client(
+        host_data: StorageHost,
+        user_unique_id: String,
+    ) -> Result<MoonlightHost<MoonlightClient>, AppError> {
         let host = MoonlightHost::<MoonlightClient>::new(
             host_data.address.clone(),
             host_data.http_port,
@@ -174,7 +190,7 @@ impl Host {
             .await?;
         }
 
-        Ok(f(self, &host).await)
+        Ok(host)
     }
 
     async fn storage_host(&self, app: &AppInner) -> Result<StorageHost, AppError> {
@@ -183,32 +199,6 @@ impl Host {
         }
 
         app.storage.get_host(self.id).await
-    }
-
-    pub async fn address_port(
-        &self,
-        user: &mut AuthenticatedUser,
-    ) -> Result<(String, u16), AppError> {
-        self.can_use(user).await?;
-
-        let app = self.app.access()?;
-
-        let host = app.storage.get_host(self.id).await?;
-
-        Ok((host.address, host.http_port))
-    }
-
-    pub async fn pair_info(
-        &self,
-        user: &mut AuthenticatedUser,
-    ) -> Result<StorageHostPairInfo, AppError> {
-        self.can_use(user).await?;
-
-        let app = self.app.access()?;
-
-        let host = app.storage.get_host(self.id).await?;
-
-        host.pair_info.ok_or(AppError::HostNotPaired)
     }
 
     fn is_offline<T>(
@@ -494,17 +484,37 @@ impl Host {
         Ok(app_image)
     }
 
+    pub(crate) async fn stream_target(
+        &self,
+        user: &mut AuthenticatedUser,
+        app_id: AppId,
+        permissions: &api_bindings::StreamPermissions,
+    ) -> Result<StreamTarget, AppError> {
+        self.can_use(user).await?;
+        // Pin the endpoint and pairing from one authorized host snapshot.
+        let app = self.app.access()?;
+        let data = app.storage.get_host(self.id).await?;
+        if data.owner.is_some_and(|owner| owner != user.id()) {
+            return Err(AppError::Forbidden);
+        }
+        StreamTarget::new(self.app.clone(), data, user, app_id, permissions).await
+    }
+
     pub async fn cancel_app(&mut self, user: &mut AuthenticatedUser) -> Result<bool, AppError> {
         self.can_use(user).await?;
 
         let app = self.app.access()?;
 
-        self.use_client(&app, user, async |_this, host| {
-            let success = host.cancel().await?;
-
-            Ok(success)
-        })
-        .await?
+        let data = self.storage_host(&app).await?;
+        let pair = data.pair_info.as_ref().ok_or(AppError::HostNotPaired)?;
+        let slot = app.stream_cleanup.for_host(pair);
+        let _guard = slot.enter().await;
+        let client = Self::client(data, user.host_unique_id().await?).await?;
+        let success = client.cancel().await?;
+        if success {
+            slot.forget();
+        }
+        Ok(success)
     }
 
     pub async fn delete(self, user: &mut AuthenticatedUser) -> Result<(), AppError> {

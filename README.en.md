@@ -298,6 +298,14 @@ Most options have command line arguments or environment variables associated wit
 
 For the full list of values, see the [Rust config module](common/src/config.rs).
 
+### Disconnected app cleanup
+
+When the last stream ends because a window closes or the connection drops, you have one hour to resume an app launched and connected through this web server. A successful resume cancels the timer. Another disconnect starts a full grace period. Time spent connected without input and the sign-in idle timeout do not count. Using Exit in the stream menu skips scheduling. Successfully quitting the app on the host clears any pending timer.
+
+Set `web_server.disconnected_app_timeout_seconds` in the existing configuration. The default is `3600` seconds. Set it to `0` to disable cleanup. Update the server, streamer and web client together. Timers are held in memory and disappear on server restart.
+
+At expiry the server checks the paired host, current app and account permissions again. It skips cleanup if verification fails or if the web client only joined an app started elsewhere. **Sunshine can close every stream on the host when quitting an app.** A native client or another web server can resume or relaunch the same app without being detected. Consider disabling cleanup on shared hosts.
+
 ### Bind Address
 The address and port the website will run on
 

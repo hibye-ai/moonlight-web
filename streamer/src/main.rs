@@ -849,6 +849,9 @@ impl StreamConnection {
             }
         };
 
+        // start_stream uses this same cached serverinfo to choose launch vs
+        // resume. Do not re-query here: a new launch would look like a resume.
+        let launch_info = host.server_info().await?;
         let settings_clone = settings.clone();
         let moonlight_instance = self.moonlight.clone();
         let stream = spawn_blocking(move || {
@@ -866,6 +869,13 @@ impl StreamConnection {
             self.report_active_stream_conflict().await;
         }
         let stream = stream.context("failed to start Moonlight connection")?;
+
+        ipc_sender
+            .send(StreamerIpcMessage::HostConnected {
+                host_uuid: *launch_info.unique_id.as_bytes(),
+                previous_game: launch_info.current_game,
+            })
+            .await;
 
         let host_features = stream.host_features().unwrap_or_else(|err| {
             warn!("[Stream]: failed to get host features: {err:?}");

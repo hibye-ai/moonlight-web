@@ -35,6 +35,7 @@ use tracing::{Level, instrument, span};
 use crate::app::{
     App, AppError,
     host::{AppId, HostId},
+    stream_cleanup::{Lease, StreamTarget},
     user::AuthenticatedUser,
 };
 
@@ -388,6 +389,14 @@ pub async fn start_host(
                     }
                 };
 
+                let StreamTarget { address, port: http_port, pair: pair_info, lease } = host
+                    .stream_target(&mut user, app_id, &authorized_permissions)
+                    .await
+                    .map_err(|err| startup::StartupError::Rejected {
+                        message: "Failed to start stream because the host is not paired",
+                        log: format!("failed to resolve stream target for host {host_id:?}: {err}"),
+                    })?;
+
                 let apps = match host.list_apps(&mut user).await {
                     Ok(apps) => apps,
                     Err(err) => {
@@ -403,26 +412,6 @@ pub async fn start_host(
                         message: "Failed to start stream because the app was not found",
                         log: format!("failed to start stream for host {host_id:?} because the app couldn't be found!"),
                     });
-                };
-
-                let (address, http_port) = match host.address_port(&mut user).await {
-                    Ok(address_port) => address_port,
-                    Err(err) => {
-                        return Err(startup::StartupError::Rejected {
-                            message: "Failed to start stream because of a server error",
-                            log: format!("failed to start stream for host {host_id:?} (at get address_port): {err}"),
-                        });
-                    }
-                };
-
-                let pair_info = match host.pair_info(&mut user).await {
-                    Ok(pair_info) => pair_info,
-                    Err(err) => {
-                        return Err(startup::StartupError::Rejected {
-                            message: "Failed to start stream because the host is not paired",
-                            log: format!("failed to start stream for host {host_id:?} (at get pair_info): {err}"),
-                        });
-                    }
                 };
 
                 // -- Send App info
@@ -467,6 +456,7 @@ pub async fn start_host(
                 };
 
                 Ok(StartedStream {
+                    lease,
                     _stream_scope: stream_scope,
                     _active_stream_guard: ActiveStreamGuard::new(),
                     _stream_diagnostic_guard: StreamDiagnosticGuard::new(init.host_id, init.app_id),
@@ -489,6 +479,7 @@ pub async fn start_host(
         };
 
         let StartedStream {
+            lease,
             _stream_scope,
             _active_stream_guard,
             _stream_diagnostic_guard,
@@ -512,6 +503,7 @@ pub async fn start_host(
             stream_session_guard,
             _stream_diagnostic_guard,
             prefetched.into_messages(),
+            lease,
         )
         .await;
 
@@ -525,6 +517,7 @@ pub async fn start_host(
 
 /// Everything the initialization phase acquired and hands to the control loop.
 struct StartedStream {
+    lease: Option<Lease>,
     _stream_scope: tokio::sync::OwnedRwLockReadGuard<()>,
     _active_stream_guard: ActiveStreamGuard,
     _stream_diagnostic_guard: StreamDiagnosticGuard,
@@ -632,6 +625,7 @@ async fn run_stream_control(
         stream_session_guard,
         _stream_diagnostic_guard,
         Vec::new(),
+        None,
     )
     .await
 }
@@ -649,6 +643,7 @@ async fn run_stream_control_with(
     stream_session_guard: tokio::sync::OwnedMutexGuard<()>,
     _stream_diagnostic_guard: StreamDiagnosticGuard,
     prefetched: Vec<Message>,
+    mut lease: Option<Lease>,
 ) {
     static CHILD_COUNTER: AtomicUsize = AtomicUsize::new(0);
     let id = CHILD_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -693,7 +688,22 @@ async fn run_stream_control_with(
         let output = async {
             while let Some(message) = ipc_receiver.recv().await {
                 match message {
+                    StreamerIpcMessage::HostConnected {
+                        host_uuid,
+                        previous_game,
+                    } => {
+                        if let Some(lease) = &mut lease {
+                            lease.connected(host_uuid, previous_game);
+                        }
+                    }
                     StreamerIpcMessage::WebSocket(message) => {
+                        if matches!(
+                            message,
+                            StreamServerMessage::ConnectionTerminated { error_code: 0 }
+                        ) && let Some(lease) = &mut lease
+                        {
+                            lease.intentional_exit();
+                        }
                         if let Err(Closed) = send_ws_message(&mut session, message).await {
                             warn!(
                                 "[Ipc]: Tried to send a ws message (text) but the socket is already closed"
@@ -760,6 +770,7 @@ async fn run_stream_control_with(
             }
             *last_client_activity.lock().await = Instant::now();
         }
+        let mut user_exit = false;
         let inbound = async {
             loop {
                 let Some(Ok(message)) = stream.recv().await else {
@@ -768,7 +779,15 @@ async fn run_stream_control_with(
                 *last_client_activity.lock().await = Instant::now();
 
                 match message {
-                    Message::Close(_) => break,
+                    Message::Close(reason) => {
+                        // Browsers also send normal close frames on navigation. Only
+                        // the explicit Exit action adds this exact reason.
+                        user_exit = reason.is_some_and(|r| {
+                            r.code == actix_ws::CloseCode::Normal
+                                && r.description.as_deref() == Some("user-exit")
+                        });
+                        break;
+                    }
                     Message::Text(_) | Message::Binary(_) => {
                         // Never await ordinary-message capacity in the reader:
                         // Close/EOF/error must reach the supervisor even while
@@ -818,6 +837,9 @@ async fn run_stream_control_with(
             _ = revalidation => {},
             _ = heartbeat => {},
         }
+        if user_exit && let Some(lease) = &mut lease {
+            lease.intentional_exit();
+        }
     }
 
     debug!("[Stream]: control session ended; stopping streamer");
@@ -854,9 +876,8 @@ pub async fn cancel_host(
 
     let mut host = user.host(host_id).await?;
 
-    host.cancel_app(&mut user).await?;
-
-    Ok(Json(PostCancelResponse { success: true }))
+    let success = host.cancel_app(&mut user).await?;
+    Ok(Json(PostCancelResponse { success }))
 }
 
 mod authorization;

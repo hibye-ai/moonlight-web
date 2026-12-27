@@ -1076,13 +1076,11 @@ class ViewerSidebar implements Component, Sidebar {
         this.exitStreamButton.classList.add("sidebar-stream-action", "sidebar-stream-action-danger")
         this.exitStreamButton.dataset.action = "exit"
         this.exitStreamButton.addEventListener("click", async () => {
+            // Mark the socket before cancelling an in-flight reconnect can close it.
+            const stopped = this.app.getStream()?.stop("exit")
             this.app.markManualStop()
-            const stream = this.app.getStream()
-            if (stream) {
-                const success = await stream.stop()
-                if (!success) {
-                    console.debug("Failed to close stream correctly")
-                }
+            if (stopped && !await stopped) {
+                console.debug("Failed to close stream correctly")
             }
 
             if (window.matchMedia('(display-mode: standalone)').matches) {

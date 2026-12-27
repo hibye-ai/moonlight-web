@@ -7,8 +7,11 @@ Optional browser checks use Playwright Core and Chromium. Keep dependencies and 
 ```sh
 node tests/direct-paste.cjs
 node tests/game-input.cjs
+node tests/stream-exit.cjs
 node tests/game-loop.cjs dist 216 zero
 ```
+
+The exit check uses a mock control socket to distinguish menu Exit from page dismissal, including during startup and recovery. Run `cargo test --locked -p web-server stream_cleanup` for the one-hour boundary, reconnections and the loopback host. The host fixture uses temporary identities and never starts a game.
 
 In the clipboard panel, enable direct paste for this session and focus the stream. Ctrl+V sends up to 4096 code points of plain text over keyboard input. Newlines can submit commands or forms in the remote application. Direct paste leaves both clipboards unchanged. Reading the host clipboard still requires a configured bridge. Manual actions remain available.
 

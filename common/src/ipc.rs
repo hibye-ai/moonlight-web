@@ -48,6 +48,12 @@ pub enum ServerIpcMessage {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum StreamerIpcMessage {
+    /// Sent only by the child after a successful Moonlight connection. The
+    /// previous game is the launch/resume decision made by the host client.
+    HostConnected {
+        host_uuid: [u8; 16],
+        previous_game: u32,
+    },
     WebSocket(StreamServerMessage),
     WebSocketTransport(Bytes),
     HostAppLaunchRejected,

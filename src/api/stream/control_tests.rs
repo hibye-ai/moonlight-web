@@ -778,3 +778,74 @@ async fn healthy_control_forwards_real_frames_and_reconnects_on_the_same_host() 
         );
     }
 }
+
+#[actix_web::test]
+async fn only_explicit_browser_exit_and_normal_host_termination_skip_cleanup() {
+    let fixture = Fixture::new("app-disconnect").await;
+    for (close, host_end, should_expire) in [
+        (Some(&b"\x03\xe8user-exit"[..]), None, false),
+        (Some(&b"\x03\xe8"[..]), None, true), // normal browser close during navigation
+        (Some(&b"\x03\xe9user-exit"[..]), None, true),
+        (None, None, true), // EOF without a close frame
+        (None, Some(0), false),
+        (None, Some(-1), true),
+    ] {
+        let (_response, session, stream, frames) = websocket().await;
+        let (lease, connections) = Lease::test_connection().await;
+        let mut script = String::from(
+            r#"
+import json, sys
+sys.stdin.readline()
+print(json.dumps({"HostConnected": {"previous_game": 0, "host_uuid": [7] * 16}}), flush=True)
+"#,
+        );
+        if let Some(error_code) = host_end {
+            let end = StreamerIpcMessage::WebSocket(StreamServerMessage::ConnectionTerminated {
+                error_code,
+            });
+            let message = serde_json::to_string(&end).expect("termination");
+            script.push_str(&format!("print('{message}')\nprint('\"Stop\"')\n"));
+        }
+        script.push_str("sys.stdin.readline()\n");
+        let (child, stdin, stdout, cleanup) = child(&script).await;
+        let control = run_stream_control_with(
+            fixture.app.clone(),
+            UserAuth::Session(fixture.token),
+            fixture.permissions().await,
+            session,
+            stream,
+            child,
+            stdin,
+            stdout,
+            ServerIpcMessage::Stop,
+            acquire_stream_session_lock(fixture.user_id, 8016).await,
+            StreamDiagnosticGuard::new(8016, 42),
+            Vec::new(),
+            Some(lease),
+        );
+        if host_end.is_some() {
+            timeout(Duration::from_secs(4), control)
+                .await
+                .expect("host teardown");
+        } else {
+            let disconnect = async {
+                while connections() != Some(1) {
+                    tokio::task::yield_now().await;
+                }
+                if let Some(body) = close {
+                    frames
+                        .unbounded_send(Ok(client_frame(8, body)))
+                        .expect("close frame");
+                }
+                drop(frames);
+            };
+            timeout(Duration::from_secs(4), async {
+                tokio::join!(control, disconnect)
+            })
+            .await
+            .expect("control teardown");
+        }
+        assert!(!process_exists(cleanup.0));
+        assert_eq!(connections(), should_expire.then_some(0));
+    }
+}

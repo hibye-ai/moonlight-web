@@ -1323,7 +1323,8 @@ export class Stream implements Component {
         }
     }
 
-    stop(): Promise<boolean> {
+    stop(reason: "exit" | "dispose" = "dispose"): Promise<boolean> {
+        if (this.userStopped) return Promise.resolve(true)
         this.stopping = true
         this.userStopped = true
         this.connectionGeneration += 1
@@ -1333,7 +1334,12 @@ export class Stream implements Component {
         this.input.detachTransport(true)
         this.emitLifecycle({ phase: "stopped" })
 
-        if (!this.sendGeneralMessage("Stop")) {
+        // The server stops and reaps the child on control close. Use one
+        // ordered signal for explicit Exit so a media-channel Stop cannot win
+        // the race. pagehide/dispose must never send this reason.
+        if (reason === "exit" && this.ws.readyState === WebSocket.OPEN) {
+            this.ws.close(1000, "user-exit")
+        } else if (!this.sendGeneralMessage("Stop")) {
             if (this.ws.readyState == WebSocket.OPEN || this.ws.readyState == WebSocket.CONNECTING) {
                 this.ws.close()
             }
