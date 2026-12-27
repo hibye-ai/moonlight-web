@@ -2,6 +2,7 @@ import { Api } from "../api.js"
 import { App, ConnectionStatus, GeneralClientMessage, GeneralServerMessage, StreamCapabilities, StreamClientMessage, StreamPermissions, StreamServerMessage, StreamSettings, TransportChannelId } from "../api_bindings.js"
 import { showNotification } from "../component/notification.js"
 import { Component } from "../component/index.js"
+import { presetDimensions, resolveDisplaySettings } from "../client_display.js"
 import { Settings, TransportType } from "../component/settings_menu.js"
 import { AudioPlayer } from "./audio/index.js"
 import { buildAudioPipeline } from "./audio/pipeline.js"
@@ -36,27 +37,8 @@ export type InfoEvent = CustomEvent<
 export type InfoEventListener = (event: InfoEvent) => void
 
 export function getStreamerSize(settings: Settings, viewerScreenSize: [number, number]): [number, number] {
-    let width, height
-    if (settings.videoSize == "720p") {
-        width = 1280
-        height = 720
-    } else if (settings.videoSize == "1080p") {
-        width = 1920
-        height = 1080
-    } else if (settings.videoSize == "1440p") {
-        width = 2560
-        height = 1440
-    } else if (settings.videoSize == "4k") {
-        width = 3840
-        height = 2160
-    } else if (settings.videoSize == "custom") {
-        width = settings.videoSizeCustom.width
-        height = settings.videoSizeCustom.height
-    } else { // native
-        width = viewerScreenSize[0]
-        height = viewerScreenSize[1]
-    }
-    return [width, height]
+    if (settings.videoSize === "custom") return [settings.videoSizeCustom.width, settings.videoSizeCustom.height]
+    return presetDimensions(settings.videoSize, viewerScreenSize)
 }
 
 function getVideoCodecHint(settings: Settings): VideoCodecSupport {
@@ -195,15 +177,19 @@ export class Stream implements Component {
         this.permissions = permissions
         // Session-only copy: bitrate/audio preset changes made during this session must
         // never leak into the caller's (saved) settings object.
-        this.settings = { ...settings }
+        this.settings = resolveDisplaySettings(settings, permissions.maximum_bitrate_kbps)
 
-        let ceiling = Math.max(options?.bitrateCeilingKbps ?? settings.bitrate, settings.bitrate)
+        // Direct callers can pass an unresolved Auto profile with a higher QHD ceiling.
+        let ceiling = this.settings.bitrate
+        if (settings.videoSize !== "auto" && options?.bitrateCeilingKbps != null) {
+            ceiling = Math.max(ceiling, options.bitrateCeilingKbps)
+        }
         if (permissions.maximum_bitrate_kbps != null) {
             ceiling = Math.min(ceiling, permissions.maximum_bitrate_kbps)
         }
         this.bitrateCeilingKbps = ceiling
 
-        this.streamerSize = getStreamerSize(settings, viewerScreenSize)
+        this.streamerSize = getStreamerSize(this.settings, viewerScreenSize)
 
         this.ws = this.createControlWebSocket()
         this.sendInitMessage()

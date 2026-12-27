@@ -1,5 +1,6 @@
 import { Settings } from "./component/settings_menu.js"
 import CONFIG from "./config.js"
+import { AUTO_BITRATE_KBPS } from "./client_display.js"
 
 const trueDefaultSettings: Settings =
 
@@ -7,14 +8,15 @@ const trueDefaultSettings: Settings =
 {
     // possible values: "left", "right", "up", "down"
     "sidebarEdge": "left",
-    "bitrate": 10000,
+    // Configured ceiling. Auto selects the lower FHD target on smaller screens.
+    "bitrate": AUTO_BITRATE_KBPS["1440p"],
     // Moonlight cannot change bitrate while a session is running. When enabled,
     // recent connection quality only adjusts the bitrate used on the next start.
     "adaptiveBitrate": true,
     "fps": 60,
     "videoFrameQueueSize": 3,
-    // possible values: "720p", "1080p", "1440p", "4k", "native", "custom"
-    "videoSize": "custom",
+    // possible values: "auto", "720p", "1080p", "1440p", "4k", "native", "custom"
+    "videoSize": "auto",
     // only works if videoSize=custom
     "videoSizeCustom": {
         "width": 1920,

@@ -8,6 +8,7 @@ import { Modal, showMessage, showModal } from "./component/modal/index.js";
 import { setSidebar, setSidebarExtended, setSidebarStyle, Sidebar } from "./component/sidebar/index.js";
 import { defaultStreamInputConfig, MouseMode, ScreenKeyboardSetVisibleEvent, StreamInputConfig } from "./stream/input.js";
 import { Settings } from "./component/settings_menu.js";
+import { resolveDisplaySettings } from "./client_display.js";
 import { applyAdaptiveBitrateRecommendation, getScopedStreamSettings, getNetworkProfile } from "./settings_profiles.js";
 import { SelectComponent } from "./component/input.js";
 import { DetailedRole, StreamCapabilities, StreamKeys, StreamPermissions } from "./api_bindings.js";
@@ -70,7 +71,8 @@ export class ViewerApp implements Component {
         this.api = api
         I = getTranslations(getCurrentLanguage())
 
-        const configuredSettings = getScopedStreamSettings(bootstrapRole.default_settings, { hostId, appId })
+        const scopedSettings = getScopedStreamSettings(bootstrapRole.default_settings, { hostId, appId })
+        const configuredSettings = resolveDisplaySettings(scopedSettings, bootstrapRole.permissions.maximum_bitrate_kbps)
         const settings = applyAdaptiveBitrateRecommendation(configuredSettings, hostId, getNetworkProfile(hostId))
         Object.assign(this.inputConfig, {
             mouseMode: settings.mouseMode,

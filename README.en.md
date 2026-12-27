@@ -30,6 +30,7 @@ This unofficial [Moonlight](https://moonlight-stream.org/) client is based on [M
 
 - **Library** shows your PCs and their connection status. Select a paired PC to browse and launch its apps.
 - **Settings** controls video, audio, input, and transport. You can set defaults for this browser and keep separate settings for individual PCs and apps.
+- **Video → Video Size → Auto (FHD / QHD)** uses the screen size and scale reported by the browser at the start of each new session. Desktops with QHD or larger displays request 2560×1440 at up to 20 Mbps. Other desktops, phones and tablets request 1920×1080 at up to 10 Mbps. Saved bitrate limits, role limits and adaptive bitrate can lower these targets. Existing manual profiles stay in effect until you select Auto for that profile. Configure resolution switching in Sunshine to resize the host display as well.
 - **Admin** manages users and roles. The theme switch is at the bottom of the sidebar.
 - **While streaming**, use the on-screen controls to adjust input or check stream statistics. The optional [clipboard bridge](clipboard-bridge/README.md) connects the stream to the host clipboard.
 

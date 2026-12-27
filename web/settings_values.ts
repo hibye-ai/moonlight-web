@@ -8,7 +8,7 @@ export function isSettingsObject(value: unknown): value is Record<string, unknow
 
 const choices: { [K in keyof Settings]?: readonly Settings[K][] } = {
     sidebarEdge: ["left", "right", "up", "down"],
-    videoSize: ["720p", "1080p", "1440p", "4k", "native", "custom"],
+    videoSize: ["auto", "720p", "1080p", "1440p", "4k", "native", "custom"],
     videoCodec: ["auto", "h264", "h265", "av1"],
     audioJitterPolicy: ["lowLatency", "auto", "custom"],
     mouseScrollMode: ["highres", "normal"],

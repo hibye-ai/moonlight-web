@@ -5,12 +5,15 @@ Use Node.js 24 and the pinned Rust toolchain. Run npm ci --ignore-scripts, npm r
 Optional browser checks use Playwright Core and Chromium. Keep dependencies and browser downloads outside the checkout. Set NODE_PATH to the external node_modules directory and CHROMIUM to the executable path.
 
 ```sh
+node tests/auto-resolution.cjs
 node tests/direct-paste.cjs
 node tests/game-input.cjs
 node tests/stream-exit.cjs
 node tests/stream-idle.cjs
 node tests/game-loop.cjs dist 216 zero
 ```
+
+The automatic resolution check simulates desktop scaling, mobile devices and restricted screen details. It verifies the settings preview, saved profiles and the dimensions and bitrate in the outgoing stream requests.
 
 The exit and idle checks use a mock control socket in the compiled viewer. Verify that real input dismisses the warning, a timeout releases the media and input capture, and only a manual reconnect starts a new stream. Ordinary network errors should still trigger recovery.
 

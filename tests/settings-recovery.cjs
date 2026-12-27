@@ -65,7 +65,7 @@ isolatedPage(async page => {
         for (const key of ['localStorage', 'sessionStorage']) {
             Object.defineProperty(window, key, {get() {throw new DOMException('denied', 'SecurityError')}})
         }
-        const settings = getScopedStreamSettings({fps: 120}, {hostId: 1})
+        const settings = getScopedStreamSettings({fps: 120, bitrate: 10000}, {hostId: 1})
         const prefs = loadDesktopInputPrefs()
         rememberNavigation('mlState', {display: 'hosts'}, false)
         return {broken, fps: settings.fps, recommended: applyAdaptiveBitrateRecommendation(settings, 1, 'lan').bitrate,

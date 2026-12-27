@@ -1,3 +1,4 @@
+import { presetDimensions } from "../client_display.js"
 import { mergeSettings } from "../settings_values.js"
 import { ControllerConfig } from "../stream/gamepad.js";
 import { MouseMode, MouseScrollMode, TouchMode } from "../stream/input.js";
@@ -13,7 +14,7 @@ export type Settings = {
     bitrate: number
     adaptiveBitrate: boolean
     videoFrameQueueSize: number
-    videoSize: "720p" | "1080p" | "1440p" | "4k" | "native" | "custom"
+    videoSize: "auto" | "720p" | "1080p" | "1440p" | "4k" | "native" | "custom"
     videoSizeCustom: {
         width: number
         height: number
@@ -138,6 +139,7 @@ export class StreamSettingsComponent implements Component {
     private videoSize: SelectComponent
     private videoSizeWidth: InputComponent
     private videoSizeHeight: InputComponent
+    private customSize: [string, string] | null = null
 
     private videoSampleQueueSize: InputComponent
 
@@ -214,7 +216,7 @@ export class StreamSettingsComponent implements Component {
             step: "100",
             numberSlider: {
                 range_min: Math.min(this.permissions.maximum_bitrate_kbps ?? 1000, 1000),
-                range_max: this.permissions.maximum_bitrate_kbps ?? 10000,
+                range_max: this.permissions.maximum_bitrate_kbps ?? Math.max(defaultSettings_.bitrate, settings?.bitrate ?? 0),
             }
         })
         this.bitrate.addChangeListener(this.onSettingsChange.bind(this))
@@ -238,6 +240,7 @@ export class StreamSettingsComponent implements Component {
         // Video Size
         this.videoSize = new SelectComponent("videoSize",
             [
+                { value: "auto", name: i.auto + " (FHD / QHD)" },
                 { value: "720p", name: "720p" },
                 { value: "1080p", name: "1080p" },
                 { value: "1440p", name: "1440p" },
@@ -575,12 +578,19 @@ export class StreamSettingsComponent implements Component {
     }
 
     private onSettingsChange() {
-        if (this.videoSize.getValue() == "custom") {
-            this.videoSizeWidth.setEnabled(true)
-            this.videoSizeHeight.setEnabled(true)
-        } else {
-            this.videoSizeWidth.setEnabled(false)
-            this.videoSizeHeight.setEnabled(false)
+        const size = this.videoSize.getValue() as Settings["videoSize"]
+        this.videoSizeWidth.setEnabled(size === "custom")
+        this.videoSizeHeight.setEnabled(size === "custom")
+        // Preview the preset without saving it over a user's custom dimensions.
+        if (size !== "custom") {
+            this.customSize ??= [this.videoSizeWidth.getValue(), this.videoSizeHeight.getValue()]
+            const [width, height] = presetDimensions(size, [window.innerWidth, window.innerHeight])
+            this.videoSizeWidth.setValue(String(width))
+            this.videoSizeHeight.setValue(String(height))
+        } else if (this.customSize) {
+            this.videoSizeWidth.setValue(this.customSize[0])
+            this.videoSizeHeight.setValue(this.customSize[1])
+            this.customSize = null
         }
 
         this.divElement.dispatchEvent(new ComponentEvent("ml-settingschange", this))
@@ -600,10 +610,10 @@ export class StreamSettingsComponent implements Component {
         settings.bitrate = parseInt(this.bitrate.getValue())
         settings.adaptiveBitrate = this.adaptiveBitrate.isChecked()
         settings.fps = parseInt(this.fps.getValue())
-        settings.videoSize = this.videoSize.getValue() as any
+        settings.videoSize = this.videoSize.getValue() as Settings["videoSize"]
         settings.videoSizeCustom = {
-            width: parseInt(this.videoSizeWidth.getValue()),
-            height: parseInt(this.videoSizeHeight.getValue())
+            width: parseInt(this.customSize?.[0] ?? this.videoSizeWidth.getValue()),
+            height: parseInt(this.customSize?.[1] ?? this.videoSizeHeight.getValue())
         }
         settings.videoFrameQueueSize = parseInt(this.videoSampleQueueSize.getValue())
         settings.videoCodec = this.videoCodec.getValue() as any
