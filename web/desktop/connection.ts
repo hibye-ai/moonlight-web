@@ -17,6 +17,8 @@ export type StartupOutcome = "videoReady" | "hostAppLaunchRejected" | "fatal" | 
 
 export type StreamLifecycle =
     { phase: "startupTiming", stage: StartupStage, outcome?: StartupOutcome, elapsedMs: number, transport: "webrtc" | "websocket" | "unknown" } |
+    { phase: "socketTrace", generation: number, code?: number, reason: "idle" | "transportFailed" | "superseded" | "socketClosed" } |
+    { phase: "retryCancelled" | "retryStarted", attempt: number } |
     { phase: "connecting" } |
     { phase: "connected" } |
     { phase: "idleWarning", active: boolean } |
@@ -88,6 +90,7 @@ export class ConnectionController {
     private userCancelled = false
     private authDenied = false
     private idleWarning = false
+    private retryPending = false
     private hostEnded = false
 
     private probedThisEpisode = false
@@ -113,7 +116,7 @@ export class ConnectionController {
             reason: this.reason,
             attempt: this.attempt,
             maxAttempts: this.maxAttempts,
-            canReconnect: this.state !== "stopped",
+            canReconnect: this.state !== "stopped" && (this.state !== "reconnecting" || this.retryPending),
             canCancel: this.state === "reconnecting",
             idleWarning: this.idleWarning,
             verdict: this.verdict,
@@ -171,6 +174,16 @@ export class ConnectionController {
 
     onLifecycle(event: StreamLifecycle) {
         if (this.disposed) return
+        // Record the socket even when its close follows a terminal host notification.
+        if (event.phase === "socketTrace") {
+            this.deps.diagnostics?.record("connection.socketClosed", { generation: event.generation, code: event.code, reason: event.reason })
+            return
+        }
+        if (event.phase === "retryCancelled" || event.phase === "retryStarted") {
+            this.retryPending = false
+            this.deps.diagnostics?.record(event.phase === "retryStarted" ? "connection.retryStarted" : "connection.retryCancelled", { attempt: event.attempt })
+            return
+        }
         if (event.phase === "startupTiming") {
             const { stage, outcome, elapsedMs, transport } = event
             this.deps.diagnostics?.record("connection.startupTiming", { stage, outcome, elapsedMs, transport })
@@ -182,9 +195,12 @@ export class ConnectionController {
         switch (event.phase) {
             case "connecting":
                 if (this.state === "authRequired") return
-                this.setState(this.everConnected ? "reconnecting" : "connecting", null, { attempt: this.attempt })
+                this.setState(this.everConnected || this.state === "reconnecting" ? "reconnecting" : "connecting", null, { attempt: this.attempt })
                 return
             case "connected":
+                this.retryPending = false
+                this.recoveryGeneration += 1
+                this.clearVisibleTimer()
                 this.everConnected = true
                 this.attempt = 0
                 this.maxAttempts = 0
@@ -222,6 +238,8 @@ export class ConnectionController {
                 return
             case "retryScheduled":
                 if (this.state === "authRequired" || this.state === "offline" || this.userCancelled) return
+                this.retryPending = true
+                this.deps.diagnostics?.record("connection.retryScheduled", { attempt: event.attempt, max: event.max, delayMs: event.delayMs })
                 this.attempt = event.attempt
                 this.maxAttempts = event.max
                 this.setState("reconnecting", null, { attempt: event.attempt, max: event.max, delayMs: event.delayMs })
@@ -236,6 +254,9 @@ export class ConnectionController {
                 this.setState("failed", "terminated", { code: event.code })
                 return
             case "fatal":
+                // A peer can report loss after its control socket has already scheduled recovery.
+                // Server errors always carry an explicit reason and remain terminal.
+                if (this.retryPending && !event.reason) return
                 this.hostEnded = true
                 this.deps.target.releaseInput("disconnect")
                 this.setState("failed", event.reason ?? "fatal")
@@ -318,6 +339,7 @@ export class ConnectionController {
 
     async manualReconnect(trigger: string = "button") {
         if (this.manualStop || this.disposed) return
+        if (!this.getView().canReconnect) return
         const generation = ++this.recoveryGeneration
         this.deps.diagnostics?.record("connection.manualReconnect", { trigger })
 
@@ -351,14 +373,11 @@ export class ConnectionController {
         if (this.state === "offline") {
             this.deps.target.setAutoReconnectEnabled(true)
             this.tryAutoRecovery("online")
-        } else if (this.state === "failed" && this.reason === "exhausted") {
-            this.tryAutoRecovery("online")
         }
     }
 
     onOffline() {
-        if (this.manualStop || this.disposed || this.reason === "idle") return
-        if (this.state === "authRequired" || this.reason === "hostAppLaunchRejected") return
+        if (this.autoRecoveryBlocked() || this.reason === "exhausted") return
         this.enterOffline()
     }
 
@@ -370,12 +389,11 @@ export class ConnectionController {
             return
         }
         if (this.autoRecoveryBlocked()) return
-        const recoverable = (this.state === "failed" && this.reason === "exhausted") || this.state === "offline"
-        if (!recoverable || this.visibleTimer != null) return
+        if (this.state !== "offline" || this.visibleTimer != null) return
         this.visibleTimer = this.setTimer(() => {
             this.visibleTimer = null
             if (this.autoRecoveryBlocked() || !this.deps.isVisible() || !this.deps.isOnline()) return
-            if ((this.state === "failed" && this.reason === "exhausted") || this.state === "offline") {
+            if (this.state === "offline") {
                 this.deps.target.setAutoReconnectEnabled(true)
                 this.tryAutoRecovery("visible")
             }

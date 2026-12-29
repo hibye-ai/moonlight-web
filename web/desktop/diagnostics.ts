@@ -11,6 +11,10 @@ import { StatValue, StreamStatsData } from "../stream/stats.js"
 //   * buildDiagnosticsReport: the JSON export, assembled from allowlisted fields only.
 
 export const DIAGNOSTIC_EVENT_CODES = [
+    "connection.socketClosed",
+    "connection.retryScheduled",
+    "connection.retryCancelled",
+    "connection.retryStarted",
     "connection.startupTiming",
     "connection.connecting",
     "connection.connected",
@@ -54,7 +58,7 @@ export type DiagnosticEvent = {
 }
 
 const NUMBER_DETAIL_KEYS = new Set([
-    "attempt", "max", "delayMs", "elapsedMs", "code", "kbps", "targetKbps", "fromKbps", "count", "devices",
+    "generation", "attempt", "max", "delayMs", "elapsedMs", "code", "kbps", "targetKbps", "fromKbps", "count", "devices",
 ])
 
 const BOOLEAN_DETAIL_KEYS = new Set([
@@ -72,7 +76,7 @@ const STRING_DETAIL_VALUES: Record<string, ReadonlyArray<string>> = {
     reason: [
         "cancelled", "exhausted", "terminated", "fatal", "hostAppLaunchRejected", "authDenied", "offline", "unreachable",
         "stalled", "decoderStalled", "manual", "online", "visible", "notSupported", "permission",
-        "failed", "socketClosed", "stopped", "noPlayer", "trackEnded",
+        "idle", "transportFailed", "superseded", "failed", "socketClosed", "stopped", "noPlayer", "trackEnded",
     ],
     trigger: ["button", "shortcut", "blur", "hidden", "disconnect", "gesture", "online", "visible", "auto", "banner"],
     action: [

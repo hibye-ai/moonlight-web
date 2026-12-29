@@ -52,7 +52,7 @@ class Socket extends EventTarget {
 
 globalThis.WebSocket = Socket
 const { ConnectionController } = await import("../dist/desktop/connection.js")
-const { DiagnosticsBus } = await import("../dist/desktop/diagnostics.js")
+const { DiagnosticsBus, buildDiagnosticsReport } = await import("../dist/desktop/diagnostics.js")
 const { desktopStrings } = await import("../dist/desktop/strings.js")
 const { StreamSupportedVideoCodecs } = await import("../dist/api_bindings.js")
 const { Stream } = await import("../dist/stream/index.js")
@@ -68,7 +68,7 @@ const rejectHostApp = socket => socket.receive({
     },
 })
 
-function fixture(t, dataTransport = "auto") {
+function fixture(t, dataTransport = "auto", probeAuth = async () => "ok") {
     Socket.sockets = []
     // These tests drive the actual Stream and controller with synthetic I/O.
     t.mock.timers.enable({ apis: ["setTimeout"] })
@@ -82,12 +82,12 @@ function fixture(t, dataTransport = "auto") {
     )
     t.mock.method(stream, "setTransport", transport => { stream.transport = transport })
     t.mock.method(stream, "createPipelines", async () => ({ H264: true }))
-    stream.videoRenderer = { setup: async () => {} }
-    stream.audioPlayer = { setup: async () => {} }
+    stream.videoRenderer = { setup: async () => {}, unmount() {}, cleanup() {} }
+    stream.audioPlayer = { setup: async () => {}, unmount() {}, cleanup() {} }
     const diagnostics = new DiagnosticsBus()
     const controller = new ConnectionController({
         target: stream,
-        probeAuth: async () => "ok",
+        probeAuth,
         isOnline: () => true,
         isVisible: () => true,
         diagnostics,
@@ -256,4 +256,209 @@ test("startup diagnostics distinguish peer connection from a first video track",
     ])
     assert.equal(stages.at(-1).detail.outcome, "videoReady")
     assert.ok(stages.every(event => event.detail.elapsedMs >= 0))
+})
+
+async function ready(stream, socket) {
+    await start(socket)
+    hostReady(socket)
+    stream.transport.onconnect()
+    await tick()
+    stream.markVideoReady("firstVideoTrack")
+}
+
+test("late peer failure cannot latch a failed banner or restart the recovered socket", async t => {
+    const { stream, controller, socket, diagnostics } = fixture(t)
+    await ready(stream, socket)
+    const peer = stream.transport
+    socket.readyState = Socket.CLOSED
+    socket.dispatchEvent(Object.assign(new Event("close"), { code: 1006, reason: "private-url" }))
+    peer.onclose("failed")
+    await tick()
+    // Also exercise the controller boundary independently of the socket readyState guard.
+    controller.onLifecycle({ phase: "fatal" })
+    t.mock.timers.tick(750)
+    await tick()
+    const next = Socket.sockets[1]
+    next.open()
+    await ready(stream, next)
+    socket.dispatchEvent(new Event("close"))
+    t.mock.timers.tick(60000)
+    assert.equal(controller.getView().state, "connected")
+    assert.equal(Socket.sockets.length, 2)
+    const { events } = buildDiagnosticsReport({ events: diagnostics.events() })
+    assert.deepEqual(events.filter(e => ["connection.socketClosed", "connection.retryScheduled",
+        "connection.recovered"].includes(e.code)).map(e => e.code),
+        ["connection.socketClosed", "connection.retryScheduled", "connection.recovered"])
+    assert.equal(events.find(e => e.code === "connection.socketClosed").detail.code, 1006)
+    assert.ok(!JSON.stringify(events).includes("private-url"))
+})
+
+test("retry, repeated clicks and resume share one attempt through video readiness", async t => {
+    const { stream, controller, socket } = fixture(t)
+    await ready(stream, socket)
+    socket.close()
+    await tick()
+    t.mock.timers.tick(750)
+    await tick()
+    const next = Socket.sockets[1]
+    next.open()
+    controller.onOnline()
+    controller.onVisibilityChange(true)
+    void controller.manualReconnect()
+    void controller.manualReconnect()
+    await tick()
+    assert.equal(next.readyState, Socket.OPEN)
+    await ready(stream, next)
+    t.mock.timers.tick(60000)
+    assert.equal(Socket.sockets.length, 2)
+    assert.equal(controller.getView().state, "connected")
+})
+
+test("host readiness alone never replenishes the retry budget", async t => {
+    const { stream, controller, socket } = fixture(t)
+    let current = socket
+    for (const delay of [750, 1500, 3000, 5000, 5000, 0]) {
+        await start(current)
+        hostReady(current)
+        await tick()
+        current.close()
+        await tick()
+        if (!delay) break
+        t.mock.timers.tick(delay)
+        await tick()
+        current = Socket.sockets.at(-1)
+        current.open()
+    }
+    assert.equal(controller.getView().reason, "exhausted")
+    controller.onOnline()
+    controller.onVisibilityChange(true)
+    t.mock.timers.tick(60000)
+    await tick()
+    assert.equal(Socket.sockets.length, 6)
+    assert.equal(stream.controlReconnectTimer, null)
+})
+
+test("manual takeover cancels a queued retry", async t => {
+    const { stream, controller, socket, diagnostics } = fixture(t)
+    await ready(stream, socket)
+    socket.close()
+    await tick()
+    const retry = controller.manualReconnect()
+    await tick()
+    t.mock.timers.tick(500)
+    await retry
+    const next = Socket.sockets[1]
+    next.open()
+    await ready(stream, next)
+    t.mock.timers.tick(60000)
+    assert.equal(Socket.sockets.length, 2)
+    assert.equal(diagnostics.events().filter(e => e.code === "connection.retryCancelled").length, 1)
+    assert.equal(controller.getView().state, "connected")
+})
+
+test("loss of an established peer with open signaling uses delayed recovery", async t => {
+    const { stream, socket, controller } = fixture(t)
+    await ready(stream, socket)
+    stream.transport.onclose("failed")
+    await tick()
+    assert.equal(controller.getView().state, "reconnecting")
+    t.mock.timers.tick(749)
+    assert.equal(Socket.sockets.length, 1)
+    t.mock.timers.tick(1)
+    await tick()
+    assert.equal(Socket.sockets.length, 2)
+})
+
+for (const [code, reason] of [[1008, "fatal"], [4001, "idle"]]) {
+    test("terminal close " + code + " cannot be revived by a resume", async t => {
+        const { socket, controller } = fixture(t)
+        socket.readyState = Socket.CLOSED
+        socket.dispatchEvent(Object.assign(new Event("close"), { code }))
+        controller.onOffline()
+        controller.onOnline()
+        controller.onVisibilityChange(true)
+        t.mock.timers.tick(60000)
+        await tick()
+        assert.equal(controller.getView().reason, reason)
+        assert.equal(Socket.sockets.length, 1)
+    })
+}
+
+test("auth denial cancels a pending retry and remains visible on resume", async t => {
+    const { socket, controller } = fixture(t, "auto", async () => "denied")
+    socket.close()
+    await tick()
+    controller.onOffline()
+    controller.onOnline()
+    t.mock.timers.tick(60000)
+    await tick()
+    assert.equal(controller.getView().state, "authRequired")
+    assert.equal(Socket.sockets.length, 1)
+})
+
+test("a host termination is final even if the network changes", async t => {
+    const { socket, controller, stream } = fixture(t)
+    await ready(stream, socket)
+    socket.receive({ ConnectionTerminated: { error_code: 1 } })
+    socket.close()
+    await tick()
+    controller.onOffline()
+    controller.onOnline()
+    t.mock.timers.tick(60000)
+    await tick()
+    assert.equal(controller.getView().reason, "terminated")
+    assert.equal(Socket.sockets.length, 1)
+})
+
+test("resume and repeated manual requests during first startup share one new socket", async t => {
+    const { socket, controller, stream } = fixture(t)
+    await start(socket)
+    controller.onOffline()
+    controller.onVisibilityChange(true)
+    controller.onOnline()
+    await tick()
+    t.mock.timers.tick(500)
+    await tick()
+    const next = Socket.sockets[1]
+    next.open()
+    await controller.manualReconnect()
+    t.mock.timers.tick(1000)
+    await tick()
+    assert.equal(next.readyState, Socket.OPEN)
+    await ready(stream, next)
+    assert.equal(controller.getView().state, "connected")
+    assert.equal(Socket.sockets.length, 2)
+})
+
+test("stale host timeout cannot close the next generation", async t => {
+    const { stream, socket, controller } = fixture(t)
+    const schedule = window.setTimeout
+    let oldTimeout
+    window.setTimeout = (fn, delay) => {
+        if (delay === 45000) oldTimeout = fn
+        return schedule(fn, delay)
+    }
+    await start(socket)
+    window.setTimeout = schedule
+    socket.close()
+    await tick()
+    t.mock.timers.tick(750)
+    await tick()
+    const next = Socket.sockets[1]
+    next.open()
+    await ready(stream, next)
+    oldTimeout()
+    await tick()
+    assert.equal(next.readyState, Socket.OPEN)
+    assert.equal(controller.getView().state, "connected")
+})
+
+test("diagnostic export bounds and sanitizes close events", () => {
+    const bus = new DiagnosticsBus({ capacity: 3 })
+    for (let generation = 0; generation < 10; generation++) {
+        bus.record("connection.socketClosed", { generation, code: 1006,
+            reason: "private-url", message: "private-message", token: "private-token" })
+    }
+    const { events } = buildDiagnosticsReport({ events: bus.events() })
+    assert.deepEqual(events.map(e => e.detail), [7, 8, 9].map(generation => ({ generation, code: 1006 })))
 })

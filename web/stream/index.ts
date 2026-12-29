@@ -246,10 +246,6 @@ export class Stream implements Component {
     }
     private markConnectionComplete() {
         this.hasConnectionComplete = true
-        if (this.controlReconnectAttempts > 0) {
-            this.debugLog(`Control WebSocket recovery completed after ${this.controlReconnectAttempts} attempt(s)`)
-        }
-        this.controlReconnectAttempts = 0
         this.tryDispatchVideoReady()
     }
     private markVideoReady(stage: "firstVideoTrack" | "firstVideoPacket") {
@@ -263,6 +259,12 @@ export class Stream implements Component {
             return
         }
 
+        if (this.stopping || this.controlSocketCancelled || this.ws.readyState !== WebSocket.OPEN) return
+        this.clearControlReconnectTimer()
+        if (this.controlReconnectAttempts > 0) {
+            this.debugLog(`Control WebSocket recovery completed after ${this.controlReconnectAttempts} attempt(s)`)
+        }
+        this.controlReconnectAttempts = 0
         this.hasDispatchedVideoReady = true
         this.finishStartup("videoReady")
         const event: InfoEvent = new CustomEvent("stream-info", {
@@ -438,6 +440,14 @@ export class Stream implements Component {
         }
 
         this.finishStartup("transportFailed")
+        if (this.hasDispatchedVideoReady && this.autoReconnectEnabled) {
+            // Reuse the bounded control recovery path for an established peer loss.
+            this.ws.close(4000, "transport-failed")
+            return
+        }
+        this.stopping = true
+        this.autoReconnectEnabled = false
+        this.clearControlReconnectTimer()
         this.debugLog("Tried all configured transport options but no connection was possible", { type: "fatal" })
         this.input.detachTransport()
         this.emitLifecycle({ phase: "fatal" })
@@ -466,13 +476,24 @@ export class Stream implements Component {
             this.onWsOpen()
         })
         ws.addEventListener("close", event => {
+            const reason = event.code === 4001 ? "idle" : event.code === 4000 ? "transportFailed"
+                : generation !== this.connectionGeneration ? "superseded" : "socketClosed"
+            this.emitLifecycle({ phase: "socketTrace", generation, code: event.code, reason })
             if (this.ws !== ws || !this.connectionCurrent(generation)) {
                 return
             }
             // The close code also covers a dropped final notification.
             if (event.code === 4001) this.disconnectIdle()
-            else this.onWsClose()
-        })
+            else if ([1002, 1003, 1007, 1008, 1009, 1010].indexOf(event.code) >= 0) {
+                this.stopping = true
+                this.autoReconnectEnabled = false
+                this.clearControlReconnectTimer()
+                this.pendingWebRtcNegotiation?.cancel()
+                this.input.detachTransport()
+                this.finishStartup("fatal")
+                this.emitLifecycle({ phase: "fatal", reason: "fatal" })
+            } else this.onWsClose()
+        }, { once: true })
         ws.addEventListener("message", (event) => {
             if (this.ws !== ws || !this.connectionCurrent(generation)) {
                 return
@@ -711,6 +732,7 @@ export class Stream implements Component {
             // Before the host result arrives, a peer failure is provisional.
             // Keep signaling open so it can carry the final startup outcome.
             timer = window.setTimeout(() => {
+                if (!this.connectionCurrent(generation) || this.transport !== transport) return
                 this.finishStartup("hostStartTimeout")
                 finish(false)
                 this.ws.close()
@@ -1076,6 +1098,7 @@ export class Stream implements Component {
         if (this.controlReconnectTimer !== null) {
             window.clearTimeout(this.controlReconnectTimer)
             this.controlReconnectTimer = null
+            this.emitLifecycle({ phase: "retryCancelled", attempt: this.controlReconnectAttempts })
         }
     }
 
@@ -1099,10 +1122,14 @@ export class Stream implements Component {
             CONTROL_RECONNECT_MAX_DELAY_MS,
         )
         this.debugLog(`Control WebSocket disconnected; reconnecting in ${delay}ms (attempt ${this.controlReconnectAttempts}/${CONTROL_RECONNECT_MAX_ATTEMPTS})`)
-        this.controlReconnectTimer = window.setTimeout(() => {
+        const generation = this.connectionGeneration
+        const timer = window.setTimeout(() => {
+            if (this.controlReconnectTimer !== timer || generation !== this.connectionGeneration) return
             this.controlReconnectTimer = null
+            this.emitLifecycle({ phase: "retryStarted", attempt: this.controlReconnectAttempts })
             void this.reconnectControlWebSocket()
         }, delay)
+        this.controlReconnectTimer = timer
         this.emitLifecycle({ phase: "retryScheduled", attempt: this.controlReconnectAttempts, max: CONTROL_RECONNECT_MAX_ATTEMPTS, delayMs: delay })
     }
 
@@ -1148,13 +1175,14 @@ export class Stream implements Component {
     /// settings. Starts a fresh control socket (which restarts the stream on the host) and a
     /// fresh retry budget. Refused once the stream was stopped.
     reconnect(reason: string = "manual"): Promise<boolean> {
-        if (this.userStopped || ((this.idleDisconnected || this.hostAppLaunchRejected) && reason !== "manual")) {
+        if (this.userStopped || (this.stopping && reason !== "manual")) {
             return Promise.resolve(false)
         }
         if (this.manualReconnectInFlight) {
             return this.manualReconnectInFlight
         }
 
+        if (this.restartingControlSocket) return Promise.resolve(false)
         const cancellation = this.reconnectCancellation
         const run = async (): Promise<boolean> => {
             this.debugLog(`Reconnecting stream (${reason.replace(/[^a-z]/gi, "")})`)
